@@ -1,0 +1,9 @@
+[
+  {
+    "customer": "Sample Customer",
+    "items": {
+      "ELEC-001": 1,
+      "BOT-001": 2
+    }
+  }
+]

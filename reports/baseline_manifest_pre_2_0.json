@@ -1,0 +1,174 @@
+[
+  {
+    "path": ".gitignore",
+    "sha256": "44712ce65b9e041980f638643841ae25716dce892c9ebff6a9145802fec22724"
+  },
+  {
+    "path": "ai/detector.py",
+    "sha256": "7e7bbe79a067c60d857b431cd7d6ca3169b2e508412f0172e961806fd03b51c4"
+  },
+  {
+    "path": "ai/evaluation.py",
+    "sha256": "7b8c64e76346d8556acba2e50fc21448a05bc16f91bbf6435b057312ef413873"
+  },
+  {
+    "path": "ai/image_processor.py",
+    "sha256": "f42ba3911ad82f0a05d2f37e955b95853c69f840faec88bab63a5dc67d663e24"
+  },
+  {
+    "path": "ai/model_manager.py",
+    "sha256": "a5bdb4773b3fc4714b42825299fffd7a6b68a3a0196cec9544ab881472fe3308"
+  },
+  {
+    "path": "ai/product_classifier.py",
+    "sha256": "bb0bf0987704f90888b9c0372d826d998df0fc513880edf869372df602a03ac7"
+  },
+  {
+    "path": "app.py",
+    "sha256": "e72c22dd119cdc9b8d1bba72df7db864c3380b3e8f6f4e1623269a09b9b74060"
+  },
+  {
+    "path": "assets/README.md",
+    "sha256": "a0c95fd1ad525b3c984bdbee14a231b467c4c45f4246385af048d9d6f4b1b695"
+  },
+  {
+    "path": "backend/analytics_service.py",
+    "sha256": "ede319ce3db73a260465bae444e2f0c48578223c265000aef25af24b43f449aa"
+  },
+  {
+    "path": "backend/database.py",
+    "sha256": "9f6cc321427dc85c741ce9b54eb378edf06e93a1c52d0e885649880fa364e2f9"
+  },
+  {
+    "path": "backend/fulfilment_engine.py",
+    "sha256": "0122518a6aded45592c22dd1e90585cd72a0cec09e90eb4ef8337995cb25a4cb"
+  },
+  {
+    "path": "backend/inventory_service.py",
+    "sha256": "c0cc370fe83da92586c6adb1834283edfc1f6c1b177d49533979f496d107e8c0"
+  },
+  {
+    "path": "backend/order_service.py",
+    "sha256": "746e9064abb45dd299068e87000e0c4e19927c92e10fb785fb2f6ff6ee5103f5"
+  },
+  {
+    "path": "backend/warehouse_service.py",
+    "sha256": "efae9969e0f92acd47951a51824fb2d48a813ea1d3b9179b20c3639afc7ea629"
+  },
+  {
+    "path": "COMPLETION_REPORT.md",
+    "sha256": "ca45fb89adc7cddd3c9e224c5959fe4db4d92a9c33ef8a0fe47c842b9fb31f51"
+  },
+  {
+    "path": "config.py",
+    "sha256": "6eb2280cdcb49ea77f40141b45249a71571172c24b04ae7149035ad9293ef5fe"
+  },
+  {
+    "path": "dashboard/styles.py",
+    "sha256": "ff88e9b83b57dfdf52c8964b999532c14cf8c5d8ab555ed4d026fab16f35ad5a"
+  },
+  {
+    "path": "data/products.csv",
+    "sha256": "f2c52cd40fb657707b1e283491f16b22c2fb034feac7637fbfa4046af3b69f5b"
+  },
+  {
+    "path": "data/sample_orders.json",
+    "sha256": "ff1bf6202a14990b21b35d719b77fc05c8875dc55e0c60c035062732b1555337"
+  },
+  {
+    "path": "data/warehouse_layout.json",
+    "sha256": "a0f2e68af23d24339fa74da1886c753b5d9a94c40aea1c6eae0608bb92c21af4"
+  },
+  {
+    "path": "docs/project_documentation.md",
+    "sha256": "a878fbf46c67b3934c4ddede57661bd37bea6f184214678fb7fdb160965b9510"
+  },
+  {
+    "path": "models/README.md",
+    "sha256": "e31a1b78f404b2221d358096863b30b568b48ffd24afc32d30cf27260618cf6e"
+  },
+  {
+    "path": "README.md",
+    "sha256": "88bcfc7510eeba8ea372cada96abcfcd28648b9cfe176700ee4da31325bf859a"
+  },
+  {
+    "path": "reports/architecture.md",
+    "sha256": "890256e7411fd810b11a43f67bcfe83561181589625ed75b8013590486cbe7d9"
+  },
+  {
+    "path": "reports/FINAL_EXECUTION_AND_VERIFICATION_REPORT.md",
+    "sha256": "5bdf2eef510f5360b4c258d7a2bc56b7cc07d8901cafbbed375902e63111a9df"
+  },
+  {
+    "path": "reports/methodology.md",
+    "sha256": "935e915838c27d38060dd4f8f0cfc7b60f27bc6efae41f07b8a06d59033cb8ef"
+  },
+  {
+    "path": "reports/testing_report.md",
+    "sha256": "b033ed8645ce4ac21c9c1510905500dd90c318087291b0695ed9b03a8f8aa9f0"
+  },
+  {
+    "path": "requirements.txt",
+    "sha256": "6abaf91fcc2a204fd556c2698e34fe2b02c205a95baa5ae1f3566f1bd760dcfd"
+  },
+  {
+    "path": "robotics/astar.py",
+    "sha256": "c23f61cdcd97c2ffa95f0fb81724c372e5479f54ed720bcb1c228f67e9cf72b6"
+  },
+  {
+    "path": "robotics/robot.py",
+    "sha256": "3b8a46a270c77062e91cf7671a8e0403599fbd01cc14583b0cd5942fd9951134"
+  },
+  {
+    "path": "robotics/route_optimizer.py",
+    "sha256": "312b88989bf270eebf0134113170941382a8894c2977c2666d65a43f1876e72c"
+  },
+  {
+    "path": "robotics/warehouse_map.py",
+    "sha256": "f4f7b93744307bc87c8a4328a2815111244e48e83e6d6185d3f68f058b5ae099"
+  },
+  {
+    "path": "scripts/download_model.py",
+    "sha256": "cf8b8c6341e16b315142ea50497dd5338655f53d8c36187c032b4902efdc01d4"
+  },
+  {
+    "path": "scripts/generate_sample_data.py",
+    "sha256": "062f1ac31b61bbe41f7ad24ce6be2aaab2d7a53865d3c881a9855ff8390ec24b"
+  },
+  {
+    "path": "scripts/initialize_database.py",
+    "sha256": "ba0ad1cad07a487601d5b97eaaf4eeb4ce76badb93578f8a856f479b2282ddd2"
+  },
+  {
+    "path": "scripts/train_custom_classifier.py",
+    "sha256": "e9a922be1153995a8bf56793f147783dfcd76d70832a66364add88499a2f86d0"
+  },
+  {
+    "path": "start.bat",
+    "sha256": "f55f37f36e6e6b7f724614b3d62f5f3294f232e50236cf1f3d731ff717a76613"
+  },
+  {
+    "path": "tests/conftest.py",
+    "sha256": "69a53b2cec0798614f29d4a59734838b11dffdac7ef2750c6c78166ca64c9492"
+  },
+  {
+    "path": "tests/test_core.py",
+    "sha256": "a80c973555ea51d278337492eb2baf4f71df96f576ee5330424c8114878f884d"
+  },
+  {
+    "path": "tests/test_detection.py",
+    "sha256": "2479fe9eb9468afaab995afe877a2d753f8ec3255beff94056bf52e36d0d0c89"
+  },
+  {
+    "path": "tests/test_fulfilment.py",
+    "sha256": "4790c2f851ac292eae34d54ddbb9fe9240dc1b694f6f575f0efa61596e2956ec"
+  },
+  {
+    "path": "tests/test_orders.py",
+    "sha256": "a094f4fff9f62d9d660ea3dab5a904cc0ec7970761acb06ad96384c2fca5b194"
+  },
+  {
+    "path": "tests/test_pathfinding.py",
+    "sha256": "f0f436517939879f1f6b1c50ce1643413c4870d1506329bbf85ed23bf98594b6"
+  }
+]
