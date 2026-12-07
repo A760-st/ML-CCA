@@ -8,6 +8,7 @@ __pycache__/
 *.pt
 data/custom_detection/
 data/custom_classifier/
+data/sku110k/
 models/custom/
 runs/
 .streamlit/secrets.toml

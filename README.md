@@ -11,6 +11,7 @@ A local academic warehouse automation simulation using Streamlit, SQLite, A* pat
 - Opt-in autonomous warehouse digital twin with animated movement, pause/resume/reset, multi-robot assignment, battery charging, dynamic obstacles, and persistent event log.
 - Same-stop route comparisons and fixed-seed local experiments (sequential, nearest-neighbour, and exact stop-order search for up to six stops).
 - Upload or camera capture for real YOLOv8n COCO object detection. Failures are shown; demo mode never fabricates detections.
+- On-page SKU-110K evaluation using a bounded 64-image, original validation-split sample, IoU-based precision/recall/F1/mAP, and measured CPU inference time.
 - Optional YOLO warehouse detector training/validation/export workflow using user-supplied labelled detection data.
 - Detection history, route metrics, order analytics, and clear unmeasured-accuracy reporting.
 - Pytest suite and academic project documentation.
@@ -33,6 +34,8 @@ Alternatively run `start.bat` after installing dependencies. The first YOLO mode
 SQLite data lives at `data/smartfulfill.db`. Initialization does not delete data and only loads starter products if the product table is empty. Back up that file before moving or resetting the project.
 
 The 2.0 schema additions are additive. At startup, an interrupted RUNNING digital twin changes to PAUSED and resumes only after an explicit user action. Order creation alone never starts autonomous processing. Existing manual order fulfilment and the original eight modules remain available. See [warehouse simulation](docs/warehouse_simulation.md), [AI/ML methodology](docs/ai_ml_methodology.md), [system diagrams](reports/workflow_diagrams.md), and the [seed 42 experiment](reports/baseline_vs_optimized_experiment.md).
+
+The **AI Product Detection** page can load a bounded sample of SKU-110K's real labeled validation split and evaluate the existing checkpoint. Dataset images remain local in `data/sku110k/` and are excluded from Git because the dataset is for academic/non-commercial use only. See [SKU-110K evaluation protocol and measured results](docs/sku110k_evaluation.md).
 
 ## Tests
 

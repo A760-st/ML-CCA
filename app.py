@@ -64,7 +64,7 @@ if page=='Warehouse Overview':
         st.subheader('Recent order activity');orders=list_orders()
         if orders:st.dataframe(pd.DataFrame(orders).head(8)[['id','customer','status','item_count','created_at']],hide_index=True,width="stretch")
         else:st.info('No orders yet. Create one from Customer Orders.')
-        st.info('Detection accuracy is not available until a labelled evaluation dataset is supplied. No accuracy value is fabricated.')
+        st.caption('Detection benchmark results are available on the AI Product Detection page.')
 elif page=='AI Product Detection':
     custom_available=CUSTOM_DETECTOR_PATH.exists()
     heading('AI Product Detection','Real YOLO inference on CPU. Model class names are shown as trained; no substitute detections are generated.')
@@ -100,7 +100,54 @@ elif page=='AI Product Detection':
                             except Exception as e:st.error(str(e))
                 else:st.info('No objects were detected at the selected confidence threshold.')
         except Exception as e:st.error(str(e))
-    st.divider();st.subheader('Model evaluation');st.info('No labelled evaluation dataset is bundled. Precision, recall, F1, and mAP are therefore unmeasured. Inference timings and confidence scores are recorded for real model runs only.')
+    st.divider()
+    from ai.sku110k_dataset import dataset_status,DATASET_ID,HF_SOURCE,AUTHORS_SOURCE
+    from ai.evaluation import load_saved_evaluation
+    from ai.evaluation_jobs import DATASET_ROOT,job_status,start_dataset_load,start_model_evaluation
+    st.subheader('Dataset & Model Evaluation')
+    st.caption('SKU-110K is a one-class dense retail-object detection benchmark. The sample loader uses 64 images from the authors’ original validation split and downloads only those labeled images.')
+    status=dataset_status(DATASET_ROOT);job=job_status();busy=job['status']=='running'
+    info_col,button_col=st.columns([1.7,1])
+    with info_col:
+        st.markdown('**Dataset:** SKU-110K · **Class:** `object` (generic product box) · **Split:** validation')
+        st.markdown(f"**Download status:** {status['status']} · **Labelled images:** {status.get('image_count',0)} · **Annotations:** {status.get('annotation_count',0):,}")
+        st.caption('Academic and non-commercial use only. Attribute Goldman et al., CVPR 2019. Source: SKU-110K authors and FineDetection mirror.')
+    with button_col:
+        if st.button('Load Sample Dataset',disabled=busy or (status['ready'] and status['image_count']>=64),key='load_sku110k'):
+            start_dataset_load(64);st.rerun()
+        if st.button('Run Evaluation',disabled=busy or not status['ready'],type='primary',key='run_sku_eval'):
+            start_model_evaluation(model_path);st.rerun()
+    @st.fragment(run_every=1.0 if busy else None)
+    def dataset_evaluation_panel():
+        current=job_status()
+        # The fragment polls while a job is active. Once it finishes, rerun the
+        # full page so Streamlit removes the polling timer and refreshes controls.
+        if busy and current['status']!='running':st.rerun()
+        if current['status']=='running':
+            fraction=current['progress'] if current['total'] else 0.0
+            st.progress(min(1.0,max(0.0,fraction)),text=current['message'] or 'Working…')
+        elif current['status']=='error':st.error(current['error'] or 'Dataset operation failed.')
+        saved=load_saved_evaluation(DATASET_ROOT)
+        if saved:
+            st.markdown('#### Evaluation results')
+            st.caption(f"{saved['dataset_name']} · {saved['evaluated_image_count']} validation images · {saved['evaluated_at']} · checkpoint `{saved['model_checkpoint']}`")
+            cards=st.columns(5)
+            for col,label,key in zip(cards,['Precision','Recall','F1-score','mAP@0.5','mAP@0.5:0.95'],['precision','recall','f1','map50','map50_95']):col.metric(label,f"{saved[key]*100:.2f}%")
+            latency,images,ann=st.columns(3)
+            latency.metric('Average inference time',f"{saved['inference_ms_per_image']:.1f} ms / image",'CPU · batch size 1')
+            images.metric('Evaluated images',saved['evaluated_image_count'],saved['split'].capitalize())
+            ann.metric('Ground-truth boxes',f"{saved['annotation_count']:,}",f"Class: {saved['class_name']}")
+            values=[('Precision',saved['precision']),('Recall',saved['recall']),('F1-score',saved['f1']),('mAP@0.5',saved['map50']),('mAP@0.5:0.95',saved['map50_95'])]
+            chart=px.bar(pd.DataFrame(values,columns=['Metric','Score']),x='Metric',y='Score',color='Metric',text_auto='.1%',range_y=[0,1],title='Class-agnostic object detection performance')
+            chart.update_yaxes(tickformat='.0%',title='Score');chart.update_xaxes(title=None);chart.update_layout(showlegend=False,height=320,margin=dict(l=12,r=12,t=55,b=12),yaxis_gridcolor='#e8eef5')
+            st.plotly_chart(chart,width='stretch',key='sku110k_eval_chart')
+            st.caption('This evaluates localization of generic object boxes. It does not measure recognition of individual SKUs.')
+            with st.expander('Evaluation protocol and dataset attribution'):
+                st.write(saved['protocol'])
+                st.markdown(f"Dataset source: [{HF_SOURCE}]({HF_SOURCE}) · [original authors’ project]({AUTHORS_SOURCE}). Academic and non-commercial use only; cite Goldman et al., *Precise Detection in Densely Packed Scenes*, CVPR 2019.")
+        else:
+            st.caption('Evaluation pending — load the sample dataset and run model evaluation.')
+    dataset_evaluation_panel()
     with connect() as c:hist=[dict(r) for r in c.execute('SELECT * FROM detection_history ORDER BY id DESC LIMIT 100')]
     if hist:st.dataframe(pd.DataFrame(hist),hide_index=True,width="stretch")
 elif page=='Inventory Management':
