@@ -2,6 +2,8 @@
 
 A local academic warehouse automation simulation using Streamlit, SQLite, A* pathfinding, and optional YOLOv8n CPU inference. This is an independent prototype, not an Amazon product, and it does not control real robots.
 
+**Live app:** [Open SmartFulfill AI on Streamlit](https://ml-cca-mxhriosdrzud3ekgxaha3x.streamlit.app/)
+
 ## Features
 
 - Warehouse dashboard backed by local persistent SQLite data.
