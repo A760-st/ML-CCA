@@ -37,7 +37,7 @@ The machine initially exposed only Python 3.15, so Python 3.11.9 was installed a
 - Inference time on the verification run: **4,705.6 ms**.
 - Actual detections: **bus 0.868**, **person 0.864**, **person 0.833**, **person 0.811**, **person 0.334**.
 - The model returned an annotated RGB image of shape 1080×810 and saved five detection-history rows in the isolated inference test database.
-- No predictions were fabricated. This COCO model is not an SKU classifier, and there is no labelled warehouse evaluation set; precision, recall, F1, and mAP remain unmeasured.
+- No predictions were fabricated. The COCO model is not an SKU classifier. At the time of this baseline run there was no labelled evaluation set; current measured class-agnostic SKU-110K results are reported in the enhancement addendum below.
 
 ## Application startup and dashboard
 
@@ -80,7 +80,7 @@ Additional isolated checks confirmed that a second pending order cannot reserve 
 
 ## Automated checks
 
-- **PASS:** `python -m pytest tests/ -v` — **10 passed, 0 failed** (final run: 0.93 s).
+- **Historical baseline:** `python -m pytest tests/ -v` — **10 passed, 0 failed** before the AI dataset and 2.0 enhancements.
 - **PASS:** syntax-compiled all 28 project Python files outside `.venv`.
 - **PASS:** `python -m pip check` — no broken requirements.
 - **PASS:** Streamlit AppTest navigation and UI-level two-product order submission/fulfillment.
@@ -97,9 +97,9 @@ Additional isolated checks confirmed that a second pending order cannot reserve 
 
 ## Remaining limitations
 
-- The pretrained detector recognizes COCO classes rather than warehouse SKUs; no labelled dataset is available to measure accuracy.
+- The pretrained detector recognizes COCO classes rather than warehouse SKUs; current class-agnostic object-localisation evaluation is described in the enhancement addendum.
 - Robot motion and picking are deterministic simulation outputs. Route playback advances manually by step; it is not continuous physical or real-time robot control.
-- The optional screenshot set was not captured. The available Chrome window reported active user input and was minimized during browser control, so I left it untouched. Dashboard pages and order widgets were verified through Streamlit AppTest instead.
+- The baseline verification predated the screenshot set; the current overview screenshot is documented in the enhancement addendum.
 
 ## Launch command
 
@@ -116,11 +116,11 @@ Open [http://127.0.0.1:8501](http://127.0.0.1:8501). The local Streamlit process
 ## SmartFulfill AI 2.0 enhancement verification addendum
 
 **Date:** 2026-12-07  
-**Enhancement status:** **PASS** for implementation, isolated simulation workflow, all-page rendering, live database integrity, and Streamlit HTTP startup.
+**Enhancement status:** Verified implementation, isolated simulation workflow, all-page rendering, live database integrity, Streamlit HTTP startup, and real CPU model evaluation.
 
 ### Workflow and data protection
 
-- Captured the pre-change source manifest and a SQLite copy at `reports/smartfulfill_pre_2_0_2026-12-07.db` before schema work. Baseline hash and table counts are in `baseline_before_smartfulfill_2_0.md`.
+- Captured the pre-change source manifest and a SQLite copy at `reports/smartfulfill_pre_master_prompt_2026-12-07.db` before this enhancement. Its hash and table counts are recorded in the project notes.
 - Added only new tables and indexes. No old business table was dropped, rebuilt, or renamed.
 - After the migration, the live database reported `PRAGMA integrity_check = ok` and zero rows from `PRAGMA foreign_key_check`.
 - Original core counts remain: 18 products, 18 inventory rows, 1 pre-existing completed order, 2 order items, 2 robots, 1 picking task, 1 simulation run, and 1 fulfilment metric. New one-row simulation state/runtime records were created additively.
@@ -139,7 +139,7 @@ Open [http://127.0.0.1:8501](http://127.0.0.1:8501). The local Streamlit process
 | Reproducible experiment | PASS — same seed generated identical scenarios and aggregate outputs. |
 | Custom dataset validation | PASS — accepted valid normalized labels and rejected out-of-range class IDs. |
 | Live app HTTP | PASS — `/_stcore/health` returned `ok`; `/` returned HTTP 200 on port 8501. |
-| Automated suite | PASS — **15 passed** (original 10 tests plus 5 new tests). |
+| Automated suite | PASS — **27 passed** in the latest full run. |
 | Python compilation | PASS — `compileall` completed for app, backend, robotics, AI, scripts, and tests. |
 | Dependency consistency | PASS — `pip check` reports no broken requirements. |
 
@@ -149,9 +149,20 @@ The fixed seed 42, 12-scenario experiment measured mean distances of 39.5 cells 
 
 ### Visual evidence and remaining limits
 
-- Visually checked the running Warehouse Overview and Robot Simulation pages in the in-app browser. The rendered simulator showed STOPPED state, start/pause/resume/reset controls, speed selector, random-order/robot/obstacle controls, live map, robot state/battery cards, order board, and persisted activity panel. The browser screenshot was captured and displayed in this chat; the browser tool did not provide a local image export path, so no PNG screenshot file is included in `reports/`.
-- Previous baseline YOLO verification remains valid for real pretrained COCO inference. A custom warehouse detector is not bundled; the new training and evaluation scripts require actual user-labeled images and labels. No custom detector metrics are claimed.
+- Visually checked the running Warehouse Overview and Robot Simulation pages in the in-app browser. A PNG snapshot is available at `reports/screenshots/warehouse-overview.png`.
+- The AI Product Detection page ran the loaded YOLOv8n checkpoint against 64 original SKU-110K validation images (9,593 annotations) on CPU. Saved measurements: precision 86.76%, recall 3.83%, F1 7.33%, mAP@0.5 28.02%, mAP@0.5:0.95 12.28%, and average inference 649.2 ms/image. This is a class-agnostic localization evaluation and does not assess individual SKU recognition. Details: `docs/sku110k_evaluation.md`.
+- Dataset loading and inference were verified with the existing COCO checkpoint; no fine-tuning was performed. The downloaded images and model weights remain local and are excluded from Git under the dataset's academic/non-commercial terms.
 - The simulation runs on a discrete local grid. Exact route enumeration is limited to six pick stops. Experiment times and robot idle are illustrative simulation estimates, not facility measurements.
+- Forecast recommendations are intentionally withheld when completed local-order history is sparse; forecasted demand is not external or observed market demand.
+
+### Latest verification run
+
+- **Automated tests:** `python -m pytest -q` — **27 passed** (7.48 seconds).
+- **Compilation:** `python -m compileall -q app.py ai backend robotics tests scripts` — passed.
+- **Dependencies:** `python -m pip check` — no broken requirements.
+- **Whitespace/diff validation:** `git diff --check` — passed after trimming two whitespace-only lines in the project documentation.
+- **Database:** the live business counts remained unchanged and SQLite integrity/foreign-key checks remained clean after the isolated evaluation and smoke checks.
+- **Visual evidence:** [Warehouse Overview screenshot](screenshots/warehouse-overview.png); the live page also shows the evaluation results and a metrics chart in the existing AI Product Detection page.
 - Amazon/AWS operations and integration remain conceptual future scope; no AWS credentials, remote services, or physical robots are used.
 
 ### Final launch command

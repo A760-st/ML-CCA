@@ -4,7 +4,7 @@
 
 The default detector is the existing YOLOv8n model pretrained on COCO. Its labels remain COCO labels; unknown categories are not renamed to warehouse SKUs. A custom warehouse detector can be selected only when `models/warehouse_detector.pt` exists. Otherwise the UI explicitly identifies the pretrained COCO model. Every detection is the result of actual CPU inference, and per-box confidence, class, bounding box, model name and inference time are recorded. A user must review and confirm any product creation from a detection.
 
-No labelled warehouse evaluation set is bundled. Therefore the project does not claim precision, recall, F1, or mAP results. The scripts below report metrics only when run against an actual labelled dataset.
+The existing **AI Product Detection** page can load a bounded 64-image sample from the original SKU-110K validation split and evaluate the currently loaded model checkpoint. This is class-agnostic object localisation: every SKU-110K annotation and every model prediction is treated as the generic class `object`. The resulting precision, recall, F1 and mAP assess localisation only; they do not assess SKU recognition. See [the protocol and measured results](sku110k_evaluation.md). Dataset files remain local because the source dataset is restricted to academic/non-commercial use. The custom-data scripts below are separate optional training workflows.
 
 ## Detection dataset and training
 
@@ -28,6 +28,8 @@ python scripts/export_custom_detector.py --weights runs/custom-detector/warehous
 The trainer uses a small YOLO model, CPU execution, and zero data-loader workers for laptop compatibility. Inspect the validation output and class mapping before copying selected `.pt` weights to `models/warehouse_detector.pt`. The validator checks split files, normalized boxes and class IDs; it does not create example labels or claim model quality.
 
 The existing image classification training utility remains in `scripts/train_custom_classifier.py`; classification weights are not interchangeable with the detector.
+
+For the actual bounded SKU-110K run, evaluation date and checkpoint are shown on the AI page and persisted in `data/sku110k/evaluation_results.json` (local-only). The sample contains 64 validation images and 9,593 annotations; measured metrics and the exact run configuration are recorded in [the protocol report](sku110k_evaluation.md).
 
 ## Route experiment methodology
 

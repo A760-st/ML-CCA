@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="470" viewBox="0 0 1080 470">
+<rect width="100%" height="100%" rx="16" fill="#ffffff"/>
+<text x="48" y="42" font-family="Segoe UI,Arial,sans-serif" font-size="24" font-weight="700" fill="#14253a">SKU-110K class-agnostic evaluation</text>
+<text x="48" y="68" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#52657a">Measured CPU results · one generic object class · IoU-based box matching</text>
+<line x1="90" y1="356.0" x2="1010" y2="356.0" stroke="#e5ebf2"/>
+<text x="76" y="360.0" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#6b7c90">0%</text>
+<line x1="90" y1="291.0" x2="1010" y2="291.0" stroke="#e5ebf2"/>
+<text x="76" y="295.0" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#6b7c90">25%</text>
+<line x1="90" y1="226.0" x2="1010" y2="226.0" stroke="#e5ebf2"/>
+<text x="76" y="230.0" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#6b7c90">50%</text>
+<line x1="90" y1="161.0" x2="1010" y2="161.0" stroke="#e5ebf2"/>
+<text x="76" y="165.0" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#6b7c90">75%</text>
+<line x1="90" y1="96.0" x2="1010" y2="96.0" stroke="#e5ebf2"/>
+<text x="76" y="100.0" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#6b7c90">100%</text>
+<rect x="115" y="130.4" width="108" height="225.6" rx="7" fill="#2563eb"/>
+<text x="169.0" y="120.4" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#24374b">86.76%</text>
+<text x="169.0" y="380" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35495e">Precision</text>
+<rect x="291" y="346.1" width="108" height="9.9" rx="7" fill="#ea580c"/>
+<text x="345.0" y="336.1" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#24374b">3.83%</text>
+<text x="345.0" y="380" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35495e">Recall</text>
+<rect x="467" y="336.9" width="108" height="19.1" rx="7" fill="#7c3aed"/>
+<text x="521.0" y="326.9" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#24374b">7.33%</text>
+<text x="521.0" y="380" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35495e">F1-score</text>
+<rect x="643" y="283.1" width="108" height="72.9" rx="7" fill="#059669"/>
+<text x="697.0" y="273.1" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#24374b">28.02%</text>
+<text x="697.0" y="380" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35495e">mAP@0.5</text>
+<rect x="819" y="324.1" width="108" height="31.9" rx="7" fill="#0f766e"/>
+<text x="873.0" y="314.1" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#24374b">12.28%</text>
+<text x="873.0" y="380" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35495e">mAP@0.5:0.95</text>
+<text x="48" y="426" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#52657a">64 validation images · 9,593 boxes · 649.2 ms/image · yolov8n.pt · 2026-12-07T21:01:14+05:30</text>
+<text x="48" y="449" font-family="Segoe UI,Arial,sans-serif" font-size="11" fill="#7a8796">Precision/recall/F1 use confidence ≥0.25; AP uses confidence ≥0.001. This chart measures generic localization, not SKU identity.</text>
+</svg>

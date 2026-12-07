@@ -13,7 +13,7 @@ A local academic warehouse automation simulation using Streamlit, SQLite, A* pat
 - Upload or camera capture for real YOLOv8n COCO object detection. Failures are shown; demo mode never fabricates detections.
 - On-page SKU-110K evaluation using a bounded 64-image, original validation-split sample, IoU-based precision/recall/F1/mAP, and measured CPU inference time.
 - Optional YOLO warehouse detector training/validation/export workflow using user-supplied labelled detection data.
-- Detection history, route metrics, order analytics, and clear unmeasured-accuracy reporting.
+- Detection history, route metrics, order analytics, conservative demand forecasts, and measured class-agnostic SKU-110K evaluation.
 - Pytest suite and academic project documentation.
 
 ## Windows 10/11 setup
@@ -49,7 +49,7 @@ python -m pytest -q
 
 ## Detection scope and limitations
 
-The default model is pretrained on COCO classes, not warehouse-specific SKUs. Only a few obvious class mappings are used; unknown classes remain unknown. No labelled warehouse evaluation set is shipped, so precision, recall, F1, and mAP are unmeasured. The optional model weights are not included in the ZIP to keep it lightweight; load/download occurs on demand. YOLOv8 software/model licensing should be reviewed for the intended use.
+The default model is pretrained on COCO classes, not warehouse-specific SKUs. The AI Product Detection page can evaluate its loaded checkpoint against a bounded 64-image labelled SKU-110K validation sample. The saved results use a documented class-agnostic object-localisation protocol; they do not measure SKU identity. The downloaded dataset and model weights are local and ignored by Git. See [the evaluation protocol and measured results](docs/sku110k_evaluation.md). YOLOv8 software/model licensing should be reviewed for the intended use.
 
 Robot routes operate on a small discrete grid. Multi-stop optimization uses a nearest-neighbour heuristic and is not globally optimal. The simulated speed/time is an illustrative model parameter, not measured warehouse performance. AWS and Amazon services are described only as context or future integration options; no cloud credentials or remote connections are used.
 

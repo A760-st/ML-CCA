@@ -26,7 +26,7 @@ Seed 42, 12 scenarios sampled from actual local product locations: sequential A*
 
 ## AI/ML and cloud scope
 
-The default detector remains a pretrained YOLOv8n COCO model, not an SKU detector. Custom detection requires user-supplied labeled data and trained weights. No warehouse detection accuracy metrics are claimed until evaluation runs on an actual labeled set. Robots, route times, and fulfillment are simulated. Amazon/AWS references are conceptual future integrations only; this project uses no AWS credentials, cloud endpoints, or paid APIs.
+The default detector remains a pretrained YOLOv8n COCO model, not an SKU detector. The existing AI Product Detection page evaluates it against a bounded, labelled SKU-110K validation sample using class-agnostic IoU matching. Measured localisation metrics and the protocol are documented in [SKU-110K evaluation](../docs/sku110k_evaluation.md); they do not represent SKU recognition. The inventory page also provides a conservative forecast from completed local orders, and the robot simulator supports explicit failure scenarios. Robots, route times, and fulfillment remain simulated. Amazon/AWS references are conceptual future integrations only; this project uses no AWS credentials, cloud endpoints, or paid APIs.
 
 ## Verification
 

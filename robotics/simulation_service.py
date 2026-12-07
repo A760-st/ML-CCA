@@ -104,6 +104,81 @@ def add_robot():
         record_event(c,'robot_added',f'Robot {rid} added at {spawn}.',robot_id=rid)
     return rid
 
+
+def set_robot_availability(robot_id, available):
+    """Temporarily take an idle robot out of service or restore it."""
+    robot_id = str(robot_id)
+    with transaction() as c:
+        row = c.execute("""SELECT r.status,rt.state,rt.current_job_id
+            FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id
+            WHERE r.robot_id=?""", (robot_id,)).fetchone()
+        if not row:
+            raise ValueError('Robot not found.')
+        if row['current_job_id'] is not None or row['state'] not in ('IDLE', 'OFFLINE'):
+            raise ValueError('Only an idle robot without an assigned task can be taken offline or restored.')
+        status = 'AVAILABLE' if available else 'OFFLINE'
+        state = 'IDLE' if available else 'OFFLINE'
+        c.execute('UPDATE robots SET status=? WHERE robot_id=?', (status, robot_id))
+        c.execute('UPDATE robot_runtime SET state=?,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?', (state, robot_id))
+        label = 'returned to service' if available else 'marked unavailable for maintenance'
+        record_event(c, 'robot_availability_changed', f'Robot {robot_id} {label}.', robot_id=robot_id,
+                     details={'available': bool(available)})
+    return status
+
+
+def set_robot_battery(robot_id, battery_pct):
+    """Set the battery on an idle robot for a controlled low-battery demo."""
+    robot_id = str(robot_id)
+    battery_pct = float(battery_pct)
+    if not 0 <= battery_pct <= 100:
+        raise ValueError('Battery percentage must be between 0 and 100.')
+    with transaction() as c:
+        row = c.execute("""SELECT r.status,rt.state,rt.current_job_id
+            FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id
+            WHERE r.robot_id=?""", (robot_id,)).fetchone()
+        if not row:
+            raise ValueError('Robot not found.')
+        if row['status'] != 'AVAILABLE' or row['state'] != 'IDLE' or row['current_job_id'] is not None:
+            raise ValueError('Battery simulation is only available for an idle, available robot.')
+        c.execute('UPDATE robot_runtime SET battery_pct=?,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?',
+                  (battery_pct, robot_id))
+        record_event(c, 'robot_battery_test_set',
+                     f'Robot {robot_id} battery set to {battery_pct:.0f}% for a controlled simulation.',
+                     robot_id=robot_id, details={'battery_pct': battery_pct})
+    return battery_pct
+
+
+def simulate_product_unavailable(order_id):
+    """Fail an unstarted picking job without deducting any order stock.
+
+    This controlled fault is intentionally limited to a job before its first
+    pick, so the scenario cannot create partially fulfilled stock deductions.
+    """
+    order_id = int(order_id)
+    with transaction() as c:
+        job = c.execute("""SELECT j.*,rt.robot_id AS runtime_robot
+            FROM simulation_jobs j JOIN robot_runtime rt ON rt.current_job_id=j.id
+            WHERE j.order_id=? AND j.phase='PICKING'""", (order_id,)).fetchone()
+        if not job:
+            raise ValueError('Choose an active order that is currently in its picking phase.')
+        if job['picked_count'] != 0:
+            raise ValueError('Product-unavailable simulation is only allowed before the first pick.')
+        if c.execute('SELECT 1 FROM order_items WHERE order_id=? AND deducted=1', (order_id,)).fetchone():
+            raise ValueError('This order already has deducted stock and cannot use the pre-pick failure scenario.')
+        robot_id = job['runtime_robot']
+        c.execute("UPDATE simulation_jobs SET phase='FAILED',completed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?", (job['id'],))
+        c.execute("UPDATE picking_tasks SET status='FAILED',updated_at=CURRENT_TIMESTAMP WHERE id=?", (job['picking_task_id'],))
+        c.execute("UPDATE orders SET status='FAILED',updated_at=CURRENT_TIMESTAMP WHERE id=?", (order_id,))
+        c.execute("UPDATE order_runtime SET lifecycle='FAILED' WHERE order_id=?", (order_id,))
+        c.execute("""UPDATE robot_runtime SET current_job_id=NULL,state='IDLE',destination_x=NULL,
+            destination_y=NULL,route_json='[]',route_index=0,move_target_x=NULL,move_target_y=NULL,
+            move_progress=0,eta_seconds=0,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?""", (robot_id,))
+        c.execute("UPDATE robots SET status='AVAILABLE' WHERE robot_id=?", (robot_id,))
+        record_event(c, 'product_unavailable',
+                     f'Order #{order_id} failed at the next pick: the product was unavailable; no stock was deducted.',
+                     order_id, robot_id, {'picked_count': 0, 'stock_deducted': False})
+    return {'order_id': order_id, 'robot_id': robot_id, 'status': 'FAILED', 'stock_deducted': False}
+
 def create_random_order(seed=None):
     state=simulation_state(); seed=state['seed'] if seed is None else int(seed)
     rng=random.Random(seed)
@@ -168,7 +243,7 @@ def _queue_and_assign(c,tick,speed):
         c.execute("UPDATE order_runtime SET lifecycle='PICKING' WHERE order_id=?",(order['id'],))
         c.execute("UPDATE robots SET status='BUSY' WHERE robot_id=?",(robot['robot_id'],))
         c.execute("UPDATE robot_runtime SET state='NAVIGATING',current_job_id=?,destination_x=?,destination_y=?,eta_seconds=?,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?",(job_id,stops[0]['x'],stops[0]['y'],estimated,robot['robot_id']))
-        record_event(c,'robot_assigned',f"Robot {robot['robot_id']} assigned to order #{order['id']}.",order_id=order['id'],robot_id=robot['robot_id'],details={'task_id':task_id,'priority':order['priority']})
+        record_event(c,'robot_assigned',f"Robot {robot['robot_id']} assigned to order #{order['id']}.",order_id=order['id'],robot_id=robot['robot_id'],details={'task_id':task_id,'priority':order['priority'],'route_distance':route['distance'],'battery_pct':robot['battery_pct'],'decision':'highest-priority eligible queued order with a feasible route and sufficient charge for this available robot'})
         record_event(c,'robot_navigation_started',f"Robot {robot['robot_id']} started navigating to the first pick.",order_id=order['id'],robot_id=robot['robot_id'])
 
 def _current_positions(c,robot_id):
@@ -415,7 +490,7 @@ def tick_simulation():
 
 def robot_snapshots():
     with connect() as c:
-        rows=c.execute("""SELECT r.robot_id,r.x,r.y,r.status,r.total_distance,r.completed_picks,rt.state,rt.battery_pct,rt.current_job_id,rt.destination_x,rt.destination_y,rt.move_target_x,rt.move_target_y,rt.move_progress,rt.trail_json,rt.eta_seconds,rt.idle_ticks,rt.busy_ticks,j.order_id,j.phase
+        rows=c.execute("""SELECT r.robot_id,r.x,r.y,r.status,r.total_distance,r.completed_picks,rt.state,rt.battery_pct,rt.current_job_id,rt.destination_x,rt.destination_y,rt.move_target_x,rt.move_target_y,rt.move_progress,rt.trail_json,rt.eta_seconds,rt.idle_ticks,rt.busy_ticks,j.order_id,j.phase,j.picked_count AS job_picked_count
             FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id LEFT JOIN simulation_jobs j ON j.id=rt.current_job_id ORDER BY r.robot_id""").fetchall()
     out=[]
     for row in rows:

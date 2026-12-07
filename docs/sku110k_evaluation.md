@@ -27,6 +27,6 @@ Loaded **64** genuine validation images (**9,593** object annotations, approxima
 | F1 @ confidence 0.25, IoU 0.50 | 7.33% |
 | mAP@0.5 | 28.02% |
 | mAP@0.5:0.95 | 12.28% |
-| Average CPU inference | 494.7 ms/image |
+| Average CPU inference | 649.2 ms/image |
 
 These are measured outputs of this checkpoint and subset under the protocol above; the low recall is preserved and not hidden. The subset is an evaluation sample, not a training split. No weights were fine-tuned.

@@ -8,6 +8,7 @@ import plotly.express as px
 from dashboard.styles import CSS
 from backend.database import init_db,connect,transaction
 from backend.inventory_service import list_products,add_product,update_stock,edit_product,delete_product
+from backend.demand_forecasting import demand_forecasts
 from backend.order_service import create_order,list_orders,get_order,cancel_order
 from backend.fulfilment_engine import execute_order
 from backend.analytics_service import summary,order_trend,category_stock,metrics
@@ -15,7 +16,7 @@ from backend.warehouse_service import list_robots,ensure_robots
 from robotics.warehouse_map import ROWS,COLS,PACKING,DISPATCH,OBSTACLES,STARTS,PICKING_STATIONS,CHARGING_STATIONS,ENTRANCES
 from robotics.astar import astar,path_length
 from robotics.route_optimizer import optimise_stops
-from robotics.simulation_service import (simulation_state,start_simulation,pause_simulation,resume_simulation,reset_simulation,set_simulation_speed,tick_simulation,robot_snapshots,order_board,live_metrics,create_random_order,add_obstacle,remove_obstacle,add_robot,list_dynamic_obstacles)
+from robotics.simulation_service import (simulation_state,start_simulation,pause_simulation,resume_simulation,reset_simulation,set_simulation_speed,tick_simulation,robot_snapshots,order_board,live_metrics,create_random_order,add_obstacle,remove_obstacle,add_robot,list_dynamic_obstacles,set_robot_availability,set_robot_battery,simulate_product_unavailable)
 from robotics.route_comparison import compare_routes
 from robotics.experiments import run_reproducible_experiment,save_experiment,list_experiments
 from backend.activity_service import recent_activity
@@ -52,19 +53,45 @@ def warehouse_plot(route=None):
     for robot in robots:
         trail=robot['trail']
         if len(trail)>1:fig.add_scatter(x=[p[0] for p in trail],y=[p[1] for p in trail],mode='lines',name=f"{robot['robot_id']} trail",line={'color':'#60a5fa','width':2},opacity=.55,showlegend=False)
-    fig.add_scatter(x=[r['display_x'] for r in robots],y=[r['display_y'] for r in robots],mode='markers+text',text=[f"{r['robot_id']} · {r['state']}" for r in robots],textposition='top center',name='Robots',marker={'size':21,'color':'#1664b5','symbol':'circle'})
+        if robot['destination_x'] is not None and (robot['display_x'],robot['display_y'])!=(robot['destination_x'],robot['destination_y']):
+            color='#dc2626' if robot['battery_pct']<=22 else '#1664b5'
+            fig.add_annotation(x=robot['destination_x'],y=robot['destination_y'],ax=robot['display_x'],ay=robot['display_y'],xref='x',yref='y',axref='x',ayref='y',showarrow=True,arrowhead=3,arrowsize=1.2,arrowwidth=2,arrowcolor=color,opacity=.8)
+    robot_colors=['#64748b' if r['status']=='OFFLINE' else '#16a34a' if r['state']=='CHARGING' else '#dc2626' if r['battery_pct']<=22 else '#1664b5' for r in robots]
+    robot_labels=[f"{r['robot_id']} · {r['state']} · {r['battery_pct']:.0f}%" for r in robots]
+    fig.add_scatter(x=[r['display_x'] for r in robots],y=[r['display_y'] for r in robots],mode='markers+text',text=[f"{r['robot_id']} · {r['state']}" for r in robots],customdata=robot_labels,hovertemplate='%{customdata}<extra></extra>',textposition='top center',name='Robots',marker={'size':21,'color':robot_colors,'symbol':'circle'})
     fig.update_layout(height=520,showlegend=True,legend=dict(orientation='h',y=1.02),plot_bgcolor='#f8fafc',paper_bgcolor='white',margin=dict(l=10,r=10,t=20,b=10),xaxis=dict(range=[-.5,COLS-.5],dtick=1,showgrid=True,gridcolor='#dfe7ef',title='Column'),yaxis=dict(range=[-.5,ROWS-.5],dtick=1,autorange='reversed',showgrid=True,gridcolor='#dfe7ef',title='Row',scaleanchor='x'))
     return fig
 if page=='Warehouse Overview':
     heading('Warehouse Overview','Live status from the local SmartFulfill database and simulator.')
-    s=summary();metric_row([('Inventory units',f"{s['units']:,}"),('Unique products',s['products']),('Open orders',s['pending']),('Completed orders',s['completed']),('Available robots',s['robots']),('Avg fulfilment',f"{s['avg_seconds']:.1f}s"),('Robot distance',f"{s['distance']:.0f} cells")])
-    a,b=st.columns([1.7,1]);
-    with a:st.subheader('Warehouse floor');st.plotly_chart(warehouse_plot(),width="stretch")
-    with b:
-        st.subheader('Recent order activity');orders=list_orders()
-        if orders:st.dataframe(pd.DataFrame(orders).head(8)[['id','customer','status','item_count','created_at']],hide_index=True,width="stretch")
-        else:st.info('No orders yet. Create one from Customer Orders.')
-        st.caption('Detection benchmark results are available on the AI Product Detection page.')
+    @st.fragment(run_every=3.0)
+    def live_control_centre():
+        s=summary();robots=robot_snapshots();products=list_products();orders=list_orders()
+        active=sum(r['state'] in ('NAVIGATING','PICKING','WAITING','RETURNING','RETURNING_TO_CHARGE') for r in robots)
+        idle=sum(r['status']=='AVAILABLE' and r['state']=='IDLE' for r in robots)
+        charging=sum(r['state']=='CHARGING' for r in robots)
+        processing=sum(o['status'] in ('PROCESSING','PICKING','PACKED') for o in orders)
+        low=[p for p in products if p['low_stock']]
+        occupied=len({(p['x'],p['y']) for p in products})
+        metric_row([('Active robots',active),('Idle robots',idle),('Charging',charging),('Pending orders',sum(o['status']=='PENDING' for o in orders)),('Processing',processing),('Completed',s['completed']),('Product locations',occupied),('Low-stock alerts',len(low))])
+        a,b=st.columns([1.7,1])
+        with a:
+            st.subheader('Warehouse floor');st.plotly_chart(warehouse_plot(),width='stretch',key='overview_warehouse')
+            st.caption(f"Inventory: {s['units']:,} units · {s['products']} products · {s['distance']:.0f} robot cells travelled · {s['avg_seconds']:.1f}s average simulated fulfilment")
+        with b:
+            st.subheader('Operational alerts')
+            if low:st.warning('Low stock: '+', '.join(f"{p['name']} ({p['quantity']} units)" for p in low[:8]))
+            else:st.success('No products are below their configured stock threshold.')
+            offline=[r['robot_id'] for r in robots if r['status']=='OFFLINE']
+            if offline:st.warning('Robots temporarily unavailable: '+', '.join(offline))
+            st.subheader('Order queue')
+            if orders:st.dataframe(pd.DataFrame(orders).head(8)[['id','customer','status','priority','lifecycle','item_count']],hide_index=True,width='stretch')
+            else:st.info('No orders yet. Create one from Customer Orders.')
+            st.subheader('Live warehouse events')
+            events=recent_activity(8)
+            if events:st.dataframe(pd.DataFrame(events)[['created_at','event_type','message','robot_id']],hide_index=True,width='stretch')
+            else:st.caption('Recorded warehouse activity will appear here.')
+        st.caption('Detection benchmark results are available on the AI Product Detection page. Status refreshes every 3 seconds; metrics are drawn from this local database and simulator.')
+    live_control_centre()
 elif page=='AI Product Detection':
     custom_available=CUSTOM_DETECTOR_PATH.exists()
     heading('AI Product Detection','Real YOLO inference on CPU. Model class names are shown as trained; no substitute detections are generated.')
@@ -176,6 +203,28 @@ elif page=='Inventory Management':
             if st.form_submit_button('Add product'):
                 try:add_product(name,category,sku,qty,shelf,x,y,weight,low);st.success('Product added.');st.rerun()
                 except Exception as e:st.error(str(e))
+    st.divider();st.subheader('Demand Forecast & Replenishment')
+    st.caption('Uses completed, stock-deducted orders in this app’s recent 28-day history. These are local user-entered or simulated order records, not an external sales feed. Forecasts are withheld until a product has demand on at least five separate days; recommendations never change stock automatically.')
+    forecast_rows=demand_forecasts()
+    if forecast_rows:
+        forecast_frame=pd.DataFrame([{
+            'Product':r['name'],'SKU':r['sku'],'Current stock':r['current_stock'],
+            'Recorded units / 28d':r['recorded_demand_units'],'Demand days':r['observed_order_days'],
+            'Avg units / day':f"{r['daily_average']:.3f}" if r['daily_average'] is not None else 'Insufficient data',
+            '7-day forecast':f"{r['forecast_7_day_units']:.1f}" if r['forecast_7_day_units'] is not None else '—',
+            'Safety stock':r['safety_stock_units'] if r['safety_stock_units'] is not None else '—',
+            'Reorder point':r['reorder_point_units'] if r['reorder_point_units'] is not None else '—',
+            'Suggested reorder':r['suggested_reorder_quantity'] if r['suggested_reorder_quantity'] is not None else '—',
+            'Stockout risk':r['stockout_risk'],
+        } for r in forecast_rows])
+        st.dataframe(forecast_frame,hide_index=True,width='stretch')
+        reliable=[r for r in forecast_rows if r['forecast_reliable']]
+        if reliable:
+            top=sorted(reliable,key=lambda r:r['forecast_7_day_units'],reverse=True)[:12]
+            chart=px.bar(pd.DataFrame(top),x='name',y='forecast_7_day_units',color='stockout_risk',title='Recorded-demand moving average · next 7 days',labels={'name':'Product','forecast_7_day_units':'Forecast units','stockout_risk':'Stockout risk'})
+            st.plotly_chart(chart,width='stretch',key='demand_forecast_chart')
+        else:st.info('Forecast pending: complete more orders across at least five distinct days before using a moving-average projection.')
+    else:st.info('Add products to see their stock and forecast status.')
 elif page=='Customer Orders':
     heading('Customer Orders','Create and track orders. Stock is checked when submitted and deducted atomically only on successful fulfilment.')
     products=list_products()
@@ -225,12 +274,51 @@ elif page=='Robot Simulation':
         with st.form('remove_dynamic_obstacle'):
             cell=st.selectbox('User-added obstacle',dyn,format_func=lambda p:f'{p[0]}, {p[1]}')
             if st.form_submit_button('Remove Obstacle'):remove_obstacle(*cell);st.rerun()
+    with st.expander('Failure & recovery scenarios (simulated)'):
+        robots_now=robot_snapshots()
+        if robots_now:
+            selected_robot=st.selectbox('Robot for a failure scenario',[r['robot_id'] for r in robots_now],key='failure_robot')
+            robot_now=next(r for r in robots_now if r['robot_id']==selected_robot)
+            if robot_now['state']=='OFFLINE':
+                if st.button('Restore robot to service',key='restore_robot'):
+                    try:set_robot_availability(selected_robot,True);st.success(f'{selected_robot} is available again.');st.rerun()
+                    except Exception as exc:st.error(str(exc))
+            elif robot_now['state']=='IDLE' and robot_now['status']=='AVAILABLE':
+                c1,c2=st.columns(2)
+                with c1:
+                    if st.button('Mark robot temporarily unavailable',key='disable_robot'):
+                        try:set_robot_availability(selected_robot,False);st.success(f'{selected_robot} is offline.');st.rerun()
+                        except Exception as exc:st.error(str(exc))
+                with c2:
+                    test_battery=st.slider('Test battery level',0,100,10,key=f'failure_battery_{selected_robot}')
+                    if st.button('Apply low-battery scenario',key='apply_battery_scenario'):
+                        try:set_robot_battery(selected_robot,test_battery);st.success('Battery level changed for this simulation. Start or resume the twin to observe the charging response.')
+                        except Exception as exc:st.error(str(exc))
+            else:st.caption('Availability and battery faults can only be injected into an idle robot, so active work is never silently abandoned.')
+        active_picks=[o for o in order_board() if o['simulation_phase']=='PICKING' and int(o['picked_count'])==0]
+        if active_picks:
+            order_id=st.selectbox('Order with no completed picks',[o['id'] for o in active_picks],format_func=lambda oid:f"Order #{oid} · robot {next(o['robot_id'] for o in active_picks if o['id']==oid)}",key='unavailable_product_order')
+            if st.button('Simulate product unavailable at next pick',key='fail_unavailable_product'):
+                try:
+                    result=simulate_product_unavailable(order_id)
+                    st.warning(f"Order #{result['order_id']} failed before a pick. No inventory was deducted; {result['robot_id']} was released.")
+                    st.rerun()
+                except Exception as exc:st.error(str(exc))
+        else:st.caption('Product-unavailable recovery becomes available after a job is assigned and before its first pick.')
     @st.fragment(run_every=0.25 if state['status']=='RUNNING' else None)
     def live_twin():
         if simulation_state()['status']=='RUNNING':tick_simulation()
         st.plotly_chart(warehouse_plot(st.session_state.get('last_route')),width='stretch',key='live_warehouse')
         robots=robot_snapshots();cols=st.columns(max(1,len(robots)))
         for col,r in zip(cols,robots):col.metric(f"{r['robot_id']} · {r['state']}",f"{r['battery_pct']:.0f}% battery",f"{r['display_x']:.2f}, {r['display_y']:.2f} · {r['total_distance']} cells")
+        active=[r for r in robots if r['current_job_id'] is not None]
+        if active:
+            st.subheader('Picking task & virtual gripper')
+            st.caption('The gripper and product handling are simulated. Stock is deducted transactionally at the pick event, not by the visual animation.')
+            details=[]
+            for r in active:
+                details.append({'Robot':r['robot_id'],'Order':f"#{r['order_id']}",'Task phase':r['phase'],'Gripper':'Closing / confirming pick' if r['state']=='PICKING' else 'Open / travelling','Picked units':r['completed_picks'],'Destination':f"({r['destination_x']}, {r['destination_y']})" if r['destination_x'] is not None else '—','ETA (simulated seconds)':round(r['eta_seconds'],1)})
+            st.dataframe(pd.DataFrame(details),hide_index=True,width='stretch')
         board=order_board()
         st.subheader('Live order processing board')
         if board:st.dataframe(pd.DataFrame(board).head(12),hide_index=True,width='stretch')
@@ -262,7 +350,8 @@ elif page=='Route Optimisation':
         else:st.error('No valid route exists to one or more selected destinations.')
 elif page=='Performance Analytics':
     heading('Performance Analytics','Metrics are computed from persisted simulation and order records. These are prototype simulation results, not Amazon operating statistics.')
-    s=summary();metric_row([('Orders received',len(list_orders())),('Completed',s['completed']),('Open',s['pending']),('Average fulfilment',f"{s['avg_seconds']:.2f}s"),('Robot travel',f"{s['distance']:.0f} cells"),('Detections recorded',s['detections'])])
+    s=summary();stats=live_metrics();fleet=robot_snapshots();utilization=sum(r['utilization_pct'] for r in fleet)/len(fleet) if fleet else 0
+    metric_row([('Orders received',len(list_orders())),('Completed',s['completed']),('Open',s['pending']),('Completed today',stats['throughput']),('Average fulfilment',f"{s['avg_seconds']:.2f}s"),('Robot travel',f"{s['distance']:.0f} cells"),('Fleet utilization',f'{utilization:.1f}%'),('Detections recorded',s['detections'])])
     trend=order_trend();stock=category_stock();a,b=st.columns(2)
     with a:
         st.subheader('Daily fulfilment trend')
@@ -272,6 +361,11 @@ elif page=='Performance Analytics':
         st.subheader('Inventory by category')
         if stock:st.plotly_chart(px.bar(pd.DataFrame(stock),x='category',y='units',color='category'),width="stretch")
         else:st.info('No inventory found.')
+    st.subheader('Robot utilization')
+    if fleet:
+        utilization_frame=pd.DataFrame([{'robot_id':r['robot_id'],'utilization_pct':r['utilization_pct'],'state':r['state']} for r in fleet])
+        utilization_chart=px.bar(utilization_frame,x='robot_id',y='utilization_pct',color='state',range_y=[0,100],labels={'robot_id':'Robot','utilization_pct':'Busy ticks (%)','state':'Current state'},title='Share of recorded simulator ticks spent busy')
+        st.plotly_chart(utilization_chart,width='stretch',key='robot_utilization_chart')
     st.subheader('Baseline vs SmartFulfill simulated experiment')
     st.caption('Reproducible local simulation using the current warehouse map, the same sampled product locations and obstacles for each strategy. These are prototype results, not real-world or Amazon statistics.')
     seed=st.number_input('Experiment seed',min_value=0,value=42,step=1);count=st.slider('Scenarios',3,30,12)
@@ -289,10 +383,12 @@ elif page=='Performance Analytics':
 elif page=='About the Project':
     heading('About SmartFulfill AI','Academic prototype demonstrating local warehouse automation concepts; not an official Amazon system.')
     st.markdown('''### Implemented in this prototype
-- **Mobile robot coordination:** Two simulated robots, inventory-aware locations, obstacle-aware grid navigation, and virtual picking/packing.
+- **Mobile robot coordination:** Two initial simulated robots with optional fleet expansion, inventory-aware locations, obstacle-aware grid navigation, battery charging, and virtual picking/packing.
 - **Deep learning:** Optional pretrained YOLOv8n COCO detector with CPU inference. Model loading/download errors are surfaced; there are no fake detections. COCO-to-category mapping is narrow, and unmatched labels stay **Unknown**.
 - **Warehouse data:** Local SQLite inventory, orders, task/simulation records, detection history, and fulfilment metrics.
 - **Optimisation:** A* shortest-path routing between grid cells and a nearest-neighbour heuristic for multi-stop picking.
+- **Inventory intelligence:** Seven-day moving-average forecasts and conservative reorder points from completed local order history; forecasts are withheld when fewer than five distinct demand days exist. All order history is prototype/simulated data.
+- **Failure demonstrations:** Dynamic aisle blockage and rerouting, low-battery charging, idle-robot unavailability, and a pre-pick unavailable-product fault that preserves inventory.
 
 ### Case-study context
 Amazon publicly describes mobile drive units that transport inventory and computer-vision-assisted robotic systems. This project models only simplified ideas—grid navigation, inventory lookup, order coordination, and detection-assisted identification. It does not reproduce proprietary systems, connect to Amazon, or control real hardware.
@@ -301,4 +397,4 @@ Amazon publicly describes mobile drive units that transport inventory and comput
 S3 could store image datasets and artifacts; EC2 could host a service; RDS could replace SQLite; SageMaker could manage custom training and endpoints; and IoT Core could support device messaging. None is required or used by this local application.
 
 ### Research limitations
-The bundled detector is pretrained on COCO, not warehouse SKUs. No labelled evaluation set is supplied, so accuracy, precision, recall, F1, and mAP are unmeasured. Robot movement and picking are deterministic simulations. The nearest-neighbour route is a heuristic and does not guarantee a globally shortest multi-stop tour. Simulation comparisons are not real-world productivity claims.''')
+The bundled detector is pretrained on COCO, not warehouse SKUs. The bounded 64-image SKU-110K validation sample measures class-agnostic object localization only and does not recognize individual SKUs. Robot movement, picking, order demand, and replenishment forecasts are simulations or local prototype records. The forecast requires five distinct demand days and is not a substitute for a business demand feed. The nearest-neighbour route is a heuristic and does not guarantee a globally shortest multi-stop tour. Simulation comparisons are not real-world productivity claims.''')
