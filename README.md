@@ -4,6 +4,8 @@ A local academic warehouse automation simulation using Streamlit, SQLite, A* pat
 
 **Live app:** [Open SmartFulfill AI on Streamlit](https://ml-cca-mxhriosdrzud3ekgxaha3x.streamlit.app/)
 
+**Interactive 3D frontend:** [Open SmartFulfill AI 3D on Render](https://smartfulfill-ai-vypu.onrender.com/)
+
 ## Features
 
 - Warehouse dashboard backed by local persistent SQLite data.
