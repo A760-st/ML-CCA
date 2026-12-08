@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+import time
 from backend.activity_service import record_event
 from backend.database import connect,init_db,transaction
 from backend.inventory_service import list_products
@@ -475,8 +476,15 @@ def _advance_robot(c,robot_id,speed,tick):
     if rt['state']=='WAITING':record_event(c,'robot_navigation_resumed',f'Robot {robot_id} resumed movement.',job['order_id'],robot_id)
     _advance_motion(c,robot,rt,job,target,speed,index)
 
-def tick_simulation():
+_last_tick_at=0.0
+
+def tick_simulation(min_interval=0.0):
     """Advance one animation pulse. No work is assigned while stopped or paused."""
+    global _last_tick_at
+    now=time.monotonic()
+    if min_interval and now-_last_tick_at < float(min_interval):
+        return simulation_state()
+    _last_tick_at=now
     with transaction() as c:
         state=c.execute('SELECT * FROM simulation_state WHERE id=1').fetchone()
         if not state or state['status']!='RUNNING':return dict(state) if state else {'status':'STOPPED','tick':0,'speed':1.0}

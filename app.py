@@ -16,15 +16,16 @@ from backend.warehouse_service import list_robots,ensure_robots
 from robotics.warehouse_map import ROWS,COLS,PACKING,DISPATCH,OBSTACLES,STARTS,PICKING_STATIONS,CHARGING_STATIONS,ENTRANCES
 from robotics.astar import astar,path_length
 from robotics.route_optimizer import optimise_stops
-from robotics.simulation_service import (simulation_state,start_simulation,pause_simulation,resume_simulation,reset_simulation,set_simulation_speed,tick_simulation,robot_snapshots,order_board,live_metrics,create_random_order,add_obstacle,remove_obstacle,add_robot,list_dynamic_obstacles,set_robot_availability,set_robot_battery,simulate_product_unavailable)
+from robotics.simulation_service import (SIM_STEP_SECONDS,simulation_state,start_simulation,pause_simulation,resume_simulation,reset_simulation,set_simulation_speed,tick_simulation,robot_snapshots,order_board,live_metrics,create_random_order,add_obstacle,remove_obstacle,add_robot,list_dynamic_obstacles,set_robot_availability,set_robot_battery,simulate_product_unavailable)
 from robotics.route_comparison import compare_routes
 from robotics.experiments import run_reproducible_experiment,save_experiment,list_experiments
 from backend.activity_service import recent_activity
 from config import CUSTOM_DETECTOR_PATH
-init_db()
-ensure_robots()
 from backend.database import recover_simulation_after_restart
-recover_simulation_after_restart()
+@st.cache_resource(show_spinner=False)
+def _prepare_database():
+    init_db();ensure_robots();recover_simulation_after_restart();return True
+_prepare_database()
 st.set_page_config(page_title='SmartFulfill AI',page_icon='📦',layout='wide');st.markdown(CSS,unsafe_allow_html=True)
 NAV=['Warehouse Overview','AI Product Detection','Inventory Management','Customer Orders','Robot Simulation','Route Optimisation','Performance Analytics','About the Project']
 with st.sidebar:
@@ -307,7 +308,7 @@ elif page=='Robot Simulation':
         else:st.caption('Product-unavailable recovery becomes available after a job is assigned and before its first pick.')
     @st.fragment(run_every=0.25 if state['status']=='RUNNING' else None)
     def live_twin():
-        if simulation_state()['status']=='RUNNING':tick_simulation()
+        if simulation_state()['status']=='RUNNING':tick_simulation(min_interval=SIM_STEP_SECONDS)
         st.plotly_chart(warehouse_plot(st.session_state.get('last_route')),width='stretch',key='live_warehouse')
         robots=robot_snapshots();cols=st.columns(max(1,len(robots)))
         for col,r in zip(cols,robots):col.metric(f"{r['robot_id']} · {r['state']}",f"{r['battery_pct']:.0f}% battery",f"{r['display_x']:.2f}, {r['display_y']:.2f} · {r['total_distance']} cells")
@@ -336,7 +337,7 @@ elif page=='Route Optimisation':
     if st.button('Calculate routes'):
         if not stops:st.warning('Select at least one product location.')
         else:
-            result=optimise_stops(start,stops,PACKING,OBSTACLES);st.session_state['route_calc']=result
+            result=optimise_stops(start,stops,PACKING,OBSTACLES|set(list_dynamic_obstacles()));st.session_state['route_calc']=result
     result=st.session_state.get('route_calc')
     if result:
         if result['path']:

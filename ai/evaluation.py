@@ -53,13 +53,23 @@ def _operating_point(records,confidence=0.25,iou_threshold=0.5):
     precision=tp/(tp+fp) if tp+fp else 0.0;recall=tp/(tp+fn) if tp+fn else 0.0
     return {'precision':precision,'recall':recall,'f1':2*precision*recall/(precision+recall) if precision+recall else 0.0,'true_positives':tp,'false_positives':fp,'false_negatives':fn}
 
+def best_f1_operating_point(records,thresholds=None,iou_threshold=0.5):
+    """Find the best measured F1 threshold without changing the fixed report point."""
+    thresholds=thresholds or [round(0.05*i,2) for i in range(1,20)]
+    best=None
+    for threshold in thresholds:
+        point=_operating_point(records,threshold,iou_threshold)
+        if best is None or point['f1']>best['f1']:
+            best={**point,'confidence_threshold':threshold}
+    return best
+
 def compute_detection_metrics(records,confidence_threshold=0.25):
     """Calculate AP from ranked boxes, and P/R/F1 at a declared confidence."""
     if not records:raise ValueError('Cannot evaluate an empty dataset.')
     if any(not r.get('ground_truth') for r in records):raise ValueError('Each evaluation image must have at least one labelled object.')
     point=_operating_point(records,confidence_threshold,0.5)
     aps={f'{t:.2f}':_ap_101(None,records,t) for t in IOU_THRESHOLDS}
-    return {**point,'map50':aps['0.50'],'map50_95':sum(aps.values())/len(aps),'ap_by_iou':aps,'confidence_threshold':confidence_threshold,'iou_threshold':0.5}
+    return {**point,'map50':aps['0.50'],'map50_95':sum(aps.values())/len(aps),'ap_by_iou':aps,'confidence_threshold':confidence_threshold,'iou_threshold':0.5,'best_f1':best_f1_operating_point(records)}
 
 def detection_metrics(predictions,ground_truths,iou_threshold=0.5):
     """Backward-compatible helper for the original unmeasured-metrics API."""
@@ -74,7 +84,7 @@ def _to_numpy(value):
     if hasattr(value,'numpy'):value=value.numpy()
     return np.asarray(value)
 
-def evaluate_dataset(root:Path,model_path=None,progress=None):
+def evaluate_dataset(root:Path,model_path=None,progress=None,imgsz=640):
     root=Path(root);meta=validate_local_dataset(root);images=sorted((root/'images'/'validation').glob('*.jpg'))
     if not images:raise ValueError('SKU-110K validation subset is empty.')
     model=get_model(model_path)
@@ -87,7 +97,7 @@ def evaluate_dataset(root:Path,model_path=None,progress=None):
         with Image.open(path) as im:image=im.convert('RGB')
         begin=time.perf_counter()
         try:
-            result=model.predict(source=np.asarray(image),device='cpu',imgsz=640,conf=0.001,iou=0.7,max_det=1000,agnostic_nms=True,verbose=False)[0]
+            result=model.predict(source=np.asarray(image),device='cpu',imgsz=imgsz,conf=0.001,iou=0.7,max_det=1000,agnostic_nms=True,verbose=False)[0]
         except Exception as exc:raise RuntimeError(f'CPU inference failed on {path.name}: {exc}') from exc
         total_inference+=time.perf_counter()-begin
         pred_boxes=_to_numpy(result.boxes.xyxy).reshape((-1,4))
@@ -96,7 +106,7 @@ def evaluate_dataset(root:Path,model_path=None,progress=None):
         records.append({'image_id':path.stem,'predictions':pred_boxes.tolist(),'scores':scores.tolist(),'ground_truth':gt.tolist()})
         if progress:progress(number,len(images),f'Evaluating image {number} of {len(images)} on CPU…')
     metrics=compute_detection_metrics(records)
-    output={'dataset':meta['dataset'],'dataset_name':meta['display_name'],'split':'validation','class_name':'object','protocol':'Class-agnostic: every model box is treated as the single SKU-110K object class; category IDs are ignored. Predictions are greedily matched one-to-one to ground truth by IoU. P/R/F1 use confidence ≥0.25 and IoU ≥0.50. AP uses 101-point interpolation over all predictions with confidence ≥0.001; mAP@0.5:0.95 averages IoU thresholds 0.50:0.05:0.95.','precision':metrics['precision'],'recall':metrics['recall'],'f1':metrics['f1'],'map50':metrics['map50'],'map50_95':metrics['map50_95'],'ap_by_iou':metrics['ap_by_iou'],'confidence_threshold':metrics['confidence_threshold'],'iou_threshold':metrics['iou_threshold'],'inference_ms_per_image':total_inference*1000/len(images),'inference_total_seconds':total_inference,'evaluated_image_count':len(images),'annotation_count':meta['annotation_count'],'model_checkpoint':checkpoint,'evaluated_at':datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),'device':'CPU','class_agnostic':True}
+    output={'dataset':meta['dataset'],'dataset_name':meta['display_name'],'split':'validation','class_name':'object','protocol':'Class-agnostic: every model box is treated as the single SKU-110K object class; category IDs are ignored. Predictions are greedily matched one-to-one to ground truth by IoU. P/R/F1 use confidence ≥0.25 and IoU ≥0.50. AP uses 101-point interpolation over all predictions with confidence ≥0.001; mAP@0.5:0.95 averages IoU thresholds 0.50:0.05:0.95.','precision':metrics['precision'],'recall':metrics['recall'],'f1':metrics['f1'],'map50':metrics['map50'],'map50_95':metrics['map50_95'],'ap_by_iou':metrics['ap_by_iou'],'best_f1':metrics['best_f1'],'imgsz':imgsz,'confidence_threshold':metrics['confidence_threshold'],'iou_threshold':metrics['iou_threshold'],'inference_ms_per_image':total_inference*1000/len(images),'inference_total_seconds':total_inference,'evaluated_image_count':len(images),'annotation_count':meta['annotation_count'],'model_checkpoint':checkpoint,'evaluated_at':datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),'device':'CPU','class_agnostic':True}
     target=result_path(root);tmp=target.with_suffix('.json.part');tmp.write_text(json.dumps(output,indent=2),encoding='utf-8');tmp.replace(target)
     return output
 

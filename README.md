@@ -42,8 +42,11 @@ The **AI Product Detection** page can load a bounded sample of SKU-110K's real l
 ## Tests
 
 ```powershell
+pip install -r requirements-dev.txt
 python -m pytest -q
 ```
+
+GitHub Actions runs the lightweight regression suite on every push and pull request. Optional training experiments from the ML-CCA review package were not made runtime dependencies: fine-tuning and learned dispatch require separate data, compute, and validation, while the existing CPU-safe detector and rule-based dispatch remain the operational defaults.
 
 ## Project layout
 

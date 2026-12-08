@@ -5,6 +5,7 @@ from backend.order_service import get_order
 from backend.warehouse_service import ensure_robots
 from robotics.route_optimizer import optimise_stops
 from robotics.warehouse_map import PACKING,OBSTACLES
+from robotics.simulation_service import list_dynamic_obstacles
 
 def execute_order(order_id,robot_id=None):
     order=get_order(order_id)
@@ -26,7 +27,7 @@ def execute_order(order_id,robot_id=None):
         record_event(c,'robot_assigned',f"Robot {r['robot_id']} assigned to order #{order_id}.",order_id,r['robot_id'])
         record_event(c,'robot_navigation_started',f"Robot {r['robot_id']} started the manual fulfillment route.",order_id,r['robot_id'])
     stops=[(i['x'],i['y']) for i in order['items'] for _ in range(i['quantity'])]
-    route=optimise_stops((r['x'],r['y']),stops,PACKING,OBSTACLES)
+    route=optimise_stops((r['x'],r['y']),stops,PACKING,OBSTACLES|set(list_dynamic_obstacles()))
     if not route['path']:
         with transaction() as c:
             c.execute("UPDATE robots SET status='AVAILABLE' WHERE robot_id=?",(r['robot_id'],))
@@ -40,7 +41,13 @@ def execute_order(order_id,robot_id=None):
         if not current or current['status'] not in ('PROCESSING','PICKING'):raise ValueError('Order state changed during fulfilment.')
         for item in order['items']:
             inv=c.execute('SELECT quantity FROM inventory WHERE product_id=?',(item['product_id'],)).fetchone()
-            if inv is None or inv['quantity']<item['quantity']:raise ValueError('Insufficient stock at fulfilment; no stock was deducted.')
+            if inv is None or inv['quantity']<item['quantity']:
+                c.execute("UPDATE robots SET status='AVAILABLE' WHERE robot_id=?",(r['robot_id'],))
+                c.execute("UPDATE robot_runtime SET state='IDLE',destination_x=NULL,destination_y=NULL,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?",(r['robot_id'],))
+                c.execute("UPDATE orders SET status='FAILED',updated_at=CURRENT_TIMESTAMP WHERE id=?",(order_id,))
+                c.execute("UPDATE picking_tasks SET status='FAILED',updated_at=CURRENT_TIMESTAMP WHERE id=?",(task_id,))
+                c.execute("UPDATE order_runtime SET lifecycle='FAILED' WHERE order_id=?",(order_id,))
+                raise ValueError('Insufficient stock at fulfilment; no stock was deducted.')
         c.execute("UPDATE orders SET status='PICKING',updated_at=CURRENT_TIMESTAMP WHERE id=?",(order_id,))
         c.execute("UPDATE picking_tasks SET status='PICKING',current_stop=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(len(stops),task_id))
         c.execute("UPDATE order_runtime SET lifecycle='PICKING' WHERE order_id=?",(order_id,))
