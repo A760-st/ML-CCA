@@ -6,6 +6,9 @@ __pycache__/
 *.sqlite
 *.sqlite3
 *.pt
+experiments/smartfulfill-3d/node_modules/
+experiments/smartfulfill-3d/dist/
+experiments/smartfulfill-3d/streamlit_component/build/
 data/custom_detection/
 data/custom_classifier/
 data/sku110k/

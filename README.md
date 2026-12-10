@@ -17,6 +17,7 @@ A local academic warehouse automation simulation using Streamlit, SQLite, A* pat
 - Dynamic obstacle and occupancy checks replan blocked robot routes. Route Optimisation compares shortest paths with an event-weighted heuristic using actual waiting and reroute cells recorded in the last 24 hours.
 - Operational analytics report active robots, completed and pending orders, average fulfilment time, robot utilization, average travel per completed order, blocked-route waits, and task reassignments from SQLite records.
 - Consistent dark navy, cyan, and violet command interface across the same eight Streamlit screens, with responsive layouts, clearer active navigation, status indicators, and dark warehouse plots.
+- Optional, read-only Three.js warehouse visualization on the existing Warehouse Overview, disabled by default via `WAREHOUSE_3D_ENABLED=false`; it reads current inventory, open orders, obstacles, robot positions, and planned routes through existing services, with the 2D map kept as fallback.
 - Same-stop route comparisons and fixed-seed local experiments (sequential, nearest-neighbour, and exact stop-order search for up to six stops).
 - Upload or camera capture for real YOLOv8n COCO object detection. Failures are shown; demo mode never fabricates detections.
 - On-page SKU-110K evaluation using a bounded 64-image, original validation-split sample, IoU-based precision/recall/F1/mAP, and measured CPU inference time.
@@ -52,7 +53,7 @@ More screenshots: [product form](docs/screenshots/product-management.png), [data
 - [Documentation package index](documentation-package/DOCUMENTATION_INDEX.md)
 - [Download complete documentation package](documentation-package/SmartFulfillAI_Documentation.zip)
 
-The package documents genuine local inference and UI captures. The 3D frontend linked above is a separate illustrative demo and does not connect to the Streamlit backend.
+The package documents genuine local inference and UI captures. The 3D frontend linked above is a separate illustrative demo and does not connect to the Streamlit backend. The optional Streamlit component is built from its isolated frontend workspace and uses application snapshots rather than demo data.
 
 ## Windows 10/11 setup
 
@@ -76,6 +77,8 @@ The runtime installer uses `opencv-python-headless`, replacing Ultralytics' tran
 The 2.0 schema additions are additive. At startup, an interrupted RUNNING digital twin changes to PAUSED and resumes only after an explicit user action. Order creation alone never starts autonomous processing. Existing manual order fulfilment and the original eight modules remain available. See [warehouse simulation](docs/warehouse_simulation.md), [AI/ML methodology](docs/ai_ml_methodology.md), [system diagrams](reports/workflow_diagrams.md), and the [seed 42 experiment](reports/baseline_vs_optimized_experiment.md).
 
 The **AI Product Detection** page can load a bounded sample of SKU-110K's real labeled validation split and evaluate the existing checkpoint. Dataset images remain local in `data/sku110k/` and are excluded from Git because the dataset is for academic/non-commercial use only. See [SKU-110K evaluation protocol and measured results](docs/sku110k_evaluation.md).
+
+To opt in to the bundled 3D view locally, set `WAREHOUSE_3D_ENABLED=true` in the environment. The component is optional and defaults off until deployment verification. Its sources are in `experiments/smartfulfill-3d/streamlit_component/`; build them with `npm ci` and `npm run build:streamlit-component` from `experiments/smartfulfill-3d/`. The generated bundle is included under `components/warehouse_3d/frontend/build`, so Python deployment does not require Node. Disable it with `WAREHOUSE_3D_ENABLED=false` to return to the existing overview. Product records have no image/logo field, so the 3D view uses stock-aware category markers instead of fabricated product imagery.
 
 ## Optional AWS integrations
 

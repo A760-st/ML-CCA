@@ -4,6 +4,8 @@ The digital twin extends the existing Streamlit and SQLite application. The orig
 
 The existing eight-page Streamlit shell uses a shared responsive navy interface with cyan/violet accents, clear active navigation, consistent metric and table styling, and dark Plotly warehouse views. It does not add or replace pages. The isolated Three.js experiment remains a separate static demo and does not provide access to these live application screens or SQLite state.
 
+An optional Three.js custom component can be enabled in the existing Warehouse Overview with `WAREHOUSE_3D_ENABLED=true`. It receives current product quantities/locations, open order lifecycle/priority, robot state/battery/position/remaining waypoints, and static/dynamic obstacles via a JSON snapshot. It is read-only; Python remains authoritative for routing and simulation. The flag defaults off, and the 2D map remains present below the component as a fallback. Product image assets are not currently part of the product schema, so the twin shows stock-aware category markers rather than invented logos or photographs. Disable with `WAREHOUSE_3D_ENABLED=false` to restore the unchanged default view.
+
 ## Controls and run behavior
 
 Open **Robot Simulation** and choose Start. The page animates every 250 ms while status is RUNNING. Pause leaves robot cells, in-flight edges, routes, orders, and deductions persisted. Resume continues from that state. Reset pauses and clears the visual timeline/trails only; it does not rewind inventory or orders. Speed changes movement rate (0.5×, 1×, 2×, 4×). A restart converts a previously RUNNING simulation to PAUSED once, to prevent background work after restart.

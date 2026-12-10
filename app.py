@@ -92,6 +92,32 @@ def warehouse_plot(route=None,routes=None):
 
 if page=='Warehouse Overview':
     heading('Warehouse Overview','Live status from the local SmartFulfill database and simulator.')
+    from components.warehouse_3d import enabled as warehouse_3d_enabled, warehouse_3d
+    if warehouse_3d_enabled():
+        try:
+            products_3d=list_products();robots_3d=robot_snapshots();orders_3d=list_orders()
+            open_order_ids={o['id'] for o in orders_3d if o['status'] in ('PENDING','PROCESSING','PICKING','PACKED')}
+            selected_ids=set()
+            if open_order_ids:
+                with connect() as c:
+                    rows=c.execute('SELECT DISTINCT product_id FROM order_items WHERE order_id IN ('+','.join('?' for _ in open_order_ids)+')',tuple(open_order_ids)).fetchall()
+                selected_ids={int(r['product_id']) for r in rows}
+            warehouse_snapshot={
+                'products':[{'id':int(p['id']),'name':str(p['name']),'sku':str(p['sku']),'category':str(p['category']),'quantity':int(p['quantity']),'shelf':str(p['shelf']),'x':int(p['x']),'y':int(p['y']),'low_stock':bool(p['low_stock']),'selected':int(p['id']) in selected_ids} for p in products_3d],
+                'robots':[{'robot_id':str(r['robot_id']),'state':str(r['state']),'status':str(r['status']),'battery_pct':float(r['battery_pct']),'display_x':float(r['display_x']),'display_y':float(r['display_y']),'destination_x':int(r['destination_x']) if r['destination_x'] is not None else None,'destination_y':int(r['destination_y']) if r['destination_y'] is not None else None,'planned_path':[[int(p[0]),int(p[1])] for p in r['planned_path']],'order_id':int(r['order_id']) if r['order_id'] is not None else None,'phase':str(r['phase']) if r['phase'] is not None else None} for r in robots_3d],
+                'orders':[{'id':int(o['id']),'customer':str(o['customer']),'status':str(o['status']),'priority':str(o['priority']),'lifecycle':str(o['lifecycle']),'item_count':int(o['item_count'])} for o in orders_3d if o['status'] in ('PENDING','PROCESSING','PICKING','PACKED')][:12],
+                'obstacles':[[int(x),int(y)] for x,y in list_dynamic_obstacles()],
+                'static_obstacles':[[int(x),int(y)] for x,y in sorted(OBSTACLES)],
+                'layout':{'rows':ROWS,'columns':COLS,'shelves':[[int(x),int(y)] for x,y in SHELVES],'picking':[[int(x),int(y)] for x,y in PICKING_STATIONS],'charging':[[int(x),int(y)] for x,y in CHARGING_STATIONS],'packing':[int(PACKING[0]),int(PACKING[1])],'dispatch':[int(DISPATCH[0]),int(DISPATCH[1])],'entrances':[[int(x),int(y)] for x,y in ENTRANCES]},
+            }
+        except Exception as exc:
+            warehouse_snapshot={'error':f'The warehouse snapshot could not be loaded: {exc}'}
+        try:
+            warehouse_3d(warehouse_snapshot)
+            if 'error' not in warehouse_snapshot:
+                st.caption('Interactive 3D visualization of the existing warehouse snapshot. Selection is read-only; simulation and inventory actions remain in their existing screens.')
+        except Exception as exc:
+            st.warning(f'The optional 3D view could not load; the existing warehouse map is shown instead. Details: {exc}')
     @st.fragment(run_every=3.0)
     def live_control_centre():
         s=summary();robots=robot_snapshots();products=list_products();orders=list_orders()
@@ -104,7 +130,7 @@ if page=='Warehouse Overview':
         metric_row([('Active robots',active),('Idle robots',idle),('Charging',charging),('Pending orders',sum(o['status']=='PENDING' for o in orders)),('Processing',processing),('Completed',s['completed']),('Product locations',occupied),('Low-stock alerts',len(low))])
         a,b=st.columns([1.7,1])
         with a:
-            st.subheader('Warehouse floor');st.plotly_chart(warehouse_plot(),width='stretch',key='overview_warehouse')
+            st.subheader('Warehouse floor · 2D fallback');st.plotly_chart(warehouse_plot(),width='stretch',key='overview_warehouse')
             st.caption(f"Inventory: {s['units']:,} units · {s['products']} products · {s['distance']:.0f} robot cells travelled · {s['avg_seconds']:.1f}s average simulated fulfilment")
         with b:
             st.subheader('Operational alerts')

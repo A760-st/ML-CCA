@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && npm run build:streamlit-component",
+    "build:streamlit-component": "tsc -p streamlit_component/tsconfig.json && vite build --config streamlit_component/vite.config.ts",
     "preview": "vite preview --host 127.0.0.1 --port 4174"
   },
   "dependencies": {
@@ -16,9 +17,11 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "recharts": "^2.15.4",
+    "streamlit-component-lib": "^2.0.0",
     "three": "^0.180.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@types/three": "^0.180.0",

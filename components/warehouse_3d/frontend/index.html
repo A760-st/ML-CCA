@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <meta name="theme-color" content="#07111d"/><title>SmartFulfill warehouse twin</title>
+    <style>
+      *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(ellipse at 60% 0,#15364b,#07111d 60%);color:#e8f4ff;font:16px system-ui,sans-serif}.card{width:min(620px,calc(100% - 32px));padding:32px;border:1px solid #28435a;border-radius:18px;background:#0b1928;box-shadow:0 24px 80px #0006}.eyebrow{color:#48d9ee;font-size:12px;letter-spacing:.16em;font-weight:700}h1{font-size:clamp(28px,6vw,42px);line-height:1.08;margin:14px 0}p{color:#9fb5ca;line-height:1.65}.links{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0}.links a{padding:12px 16px;border-radius:9px;background:#51d8e8;color:#06131e;text-decoration:none;font-weight:700}.links a.secondary{background:#14283b;color:#dff4ff;border:1px solid #34516b}.hint{font-size:13px;border-top:1px solid #243b50;padding-top:16px}
+    </style>
+  </head>
+  <body>
+    <main id="root">
+      <section class="card">
+        <div class="eyebrow">SMARTFULFILL AI · WAREHOUSE TWIN</div>
+        <h1>Open the working warehouse website</h1>
+        <p>This file is the Streamlit component shell, not the deployed website. Open the hosted 3D demo below to view the interactive warehouse, or open the working Streamlit app for the real eight-screen system.</p>
+        <div class="links">
+          <a href="https://smartfulfill-ai-vypu.onrender.com/">Open interactive 3D website</a>
+          <a class="secondary" href="https://ml-cca-mxhriosdrzud3ekgxaha3x.streamlit.app/">Open working Streamlit app</a>
+        </div>
+        <p class="hint">To view the new live-data Three.js component locally, run the Streamlit app with <code>WAREHOUSE_3D_ENABLED=true</code>. Opening this HTML file directly cannot connect it to your inventory or robot database.</p>
+      </section>
+    </main>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

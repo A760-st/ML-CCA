@@ -31,6 +31,8 @@ The source-supported modules are `app.py`, `backend/{database,inventory_service,
 
 `dashboard/styles.py` supplies the shared dark visual system for all eight existing pages. `.streamlit/config.toml` sets the app-wide dark theme and Plotly palette; `app.py` applies a common page kicker, active sidebar styling, data cards, and consistent dark warehouse charts. This is a presentation layer only: page selection, service calls, and persistence continue through the existing Streamlit entry point.
 
+The optional Three.js scene is a Streamlit custom component in `components/warehouse_3d/`. It is guarded by `WAREHOUSE_3D_ENABLED` (default `false`) and consumes a sanitized, read-only snapshot assembled in the existing Warehouse Overview from inventory, orders, robot snapshots, obstacles, and warehouse layout services. The frontend can select product and robot markers for details, but does not write state or calculate routes. The existing Plotly map is always rendered as a fallback. Its frontend is built in the isolated `experiments/smartfulfill-3d/` npm workspace into static assets served by Streamlit; Node is not a Python runtime dependency.
+
 ## UI and request/data flow
 
 Streamlit dispatches the selected sidebar page in `app.py`. Form submissions call service functions within the same Python process. There is no separate HTTP backend or REST API in this architecture. The 3D frontend under `experiments/smartfulfill-3d/` is separately deployable static content with illustrative local constants; it does not call the Streamlit backend.
