@@ -13,3 +13,21 @@ def category_stock():
 
 def metrics():
     with connect() as c:return [dict(r) for r in c.execute('SELECT * FROM fulfilment_metrics ORDER BY id DESC')]
+
+def digital_twin_metrics():
+    """Return operational metrics derived only from persisted local twin data."""
+    with connect() as c:
+        scalar=lambda query:c.execute(query).fetchone()[0]
+        robot_load=c.execute('''SELECT COALESCE(AVG(100.0*rt.busy_ticks/
+            MAX(1,rt.busy_ticks+rt.idle_ticks)),0) FROM robots r
+            JOIN robot_runtime rt ON rt.robot_id=r.robot_id WHERE r.status<>'OFFLINE' ''').fetchone()[0]
+        return {
+            'active_robots':scalar("SELECT COUNT(*) FROM robots WHERE status<>'OFFLINE'"),
+            'completed_orders':scalar("SELECT COUNT(*) FROM orders WHERE status='COMPLETED'"),
+            'pending_orders':scalar("SELECT COUNT(*) FROM orders WHERE status IN('PENDING','PROCESSING','PICKING','PACKED')"),
+            'average_fulfilment_seconds':scalar('SELECT COALESCE(AVG(elapsed_seconds),0) FROM fulfilment_metrics WHERE completed=1'),
+            'robot_utilization_pct':float(robot_load or 0),
+            'average_travel_distance':scalar('SELECT COALESCE(AVG(distance),0) FROM fulfilment_metrics WHERE completed=1'),
+            'blocked_route_events':scalar("SELECT COUNT(*) FROM activity_log WHERE event_type='robot_waiting'"),
+            'task_reassignments':scalar("SELECT COUNT(*) FROM activity_log WHERE event_type='robot_task_reassigned'"),
+        }

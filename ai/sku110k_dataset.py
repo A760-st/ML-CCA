@@ -69,6 +69,54 @@ def dataset_status(root:Path):
     try:return {**validate_local_dataset(root),'status':'Ready'}
     except Exception as exc:return {'dataset':DATASET_ID,'ready':False,'status':f'Incomplete or invalid: {exc}','image_count':0,'annotation_count':0,'class_name':'object','split':'validation'}
 
+def import_dataset_from_storage(storage, prefix: str, destination: Path, progress=None):
+    """Import a manifest-verified dataset prefix from local/S3 storage.
+
+    The import is staged in a sibling directory and only published after full
+    image/annotation validation. An existing destination is never overwritten.
+    """
+    import shutil
+    import tempfile
+    prefix = str(prefix).strip().strip("/")
+    if not prefix or any(part in (".", "..") for part in prefix.replace("\\", "/").split("/")):
+        raise ValueError("Provide a safe, non-empty dataset object prefix.")
+    destination = Path(destination)
+    if destination.exists():
+        try:
+            return validate_local_dataset(destination)
+        except Exception as exc:
+            raise FileExistsError("Dataset import destination already exists and is invalid; it was preserved.") from exc
+    parent = destination.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{destination.name}.import-", dir=parent))
+    try:
+        storage.download_file(f"{prefix}/dataset_manifest.json", stage / "dataset_manifest.json")
+        manifest = json.loads((stage / "dataset_manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("dataset") != DATASET_ID or manifest.get("split") != "validation":
+            raise ValueError("Storage prefix does not contain a SKU-110K validation manifest.")
+        count = int(manifest.get("image_count", 0))
+        if not 1 <= count <= MAX_COUNT:
+            raise ValueError(f"Manifest image_count must be between 1 and {MAX_COUNT}.")
+        objects = storage.list(prefix)
+        image_names = sorted({Path(o.key).stem for o in objects
+                              if o.key.startswith(prefix + "/images/validation/") and o.key.endswith(".jpg")})
+        if len(image_names) != count:
+            raise ValueError(f"Manifest declares {count} images but storage contains {len(image_names)} validation images.")
+        (stage / "images" / "validation").mkdir(parents=True)
+        (stage / "annotations" / "validation").mkdir(parents=True)
+        for idx, name in enumerate(image_names, 1):
+            for folder, suffix in (("images/validation", ".jpg"), ("annotations/validation", ".json")):
+                key = f"{prefix}/{folder}/{name}{suffix}"
+                storage.download_file(key, stage / folder / f"{name}{suffix}")
+            if progress:
+                progress(idx, count, f"Imported {idx} of {count} images and annotation sidecars.")
+        validate_local_dataset(stage)
+        os.replace(stage, destination)
+        return validate_local_dataset(destination)
+    except Exception:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
 def _fetch_json(url):
     req=Request(url,headers={'User-Agent':USER_AGENT,'Accept':'application/json'})
     with urlopen(req,timeout=45) as response:

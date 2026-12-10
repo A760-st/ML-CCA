@@ -4,7 +4,7 @@ cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
   echo ERROR: Virtual environment not found.
   echo Create it with: python -m venv .venv
-  echo Then install dependencies: .venv\Scripts\python -m pip install -r requirements.txt
+  echo Then install dependencies: .venv\Scripts\python scripts\install_requirements.py
   pause
   exit /b 1
 )

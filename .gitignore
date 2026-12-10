@@ -12,3 +12,9 @@ data/sku110k/
 models/custom/
 runs/
 .streamlit/secrets.toml
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+certs/

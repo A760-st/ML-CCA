@@ -19,7 +19,7 @@ Setup for Windows PowerShell from the project directory:
 python -m venv .venv
 .venv\Scripts\activate
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+python scripts/install_requirements.py
 python scripts/initialize_database.py
 streamlit run app.py
 ```

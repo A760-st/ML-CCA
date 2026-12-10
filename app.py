@@ -5,19 +5,27 @@ sys.path.insert(0,str(ROOT))
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import plotly.io as pio
+pio.templates.default='plotly_dark'
+from backend.cloud_config import CloudConfig
 from dashboard.styles import CSS
 from backend.database import init_db,connect,transaction
 from backend.inventory_service import list_products,add_product,update_stock,edit_product,delete_product
 from backend.demand_forecasting import demand_forecasts
 from backend.order_service import create_order,list_orders,get_order,cancel_order
+from backend.order_batching import preview_order_batches
+from backend.forecast_evaluation import compare_forecast_methods
+from backend.congestion_intelligence import congestion_data_snapshot
 from backend.fulfilment_engine import execute_order
-from backend.analytics_service import summary,order_trend,category_stock,metrics
+from backend.analytics_service import summary,order_trend,category_stock,metrics,digital_twin_metrics
 from backend.warehouse_service import list_robots,ensure_robots
-from robotics.warehouse_map import ROWS,COLS,PACKING,DISPATCH,OBSTACLES,STARTS,PICKING_STATIONS,CHARGING_STATIONS,ENTRANCES
+from robotics.warehouse_map import ROWS,COLS,PACKING,DISPATCH,OBSTACLES,SHELVES,PICKING_STATIONS,CHARGING_STATIONS,ENTRANCES
 from robotics.astar import astar,path_length
 from robotics.route_optimizer import optimise_stops
-from robotics.simulation_service import (SIM_STEP_SECONDS,simulation_state,start_simulation,pause_simulation,resume_simulation,reset_simulation,set_simulation_speed,tick_simulation,robot_snapshots,order_board,live_metrics,create_random_order,add_obstacle,remove_obstacle,add_robot,list_dynamic_obstacles,set_robot_availability,set_robot_battery,simulate_product_unavailable)
+from robotics.simulation_service import (SIM_STEP_SECONDS,simulation_state,start_simulation,pause_simulation,resume_simulation,reset_simulation,set_simulation_speed,tick_simulation,robot_snapshots,order_board,live_metrics,create_random_order,add_obstacle,remove_obstacle,add_robot,list_dynamic_obstacles,set_robot_availability,set_robot_battery,simulate_product_unavailable,reassign_unstarted_job)
 from robotics.route_comparison import compare_routes
+from robotics.coordinated_routes import plan_coordinated_routes
+from robotics.congestion_routing import observed_cell_congestion,compare_congestion_routes
 from robotics.experiments import run_reproducible_experiment,save_experiment,list_experiments
 from backend.activity_service import recent_activity
 from config import CUSTOM_DETECTOR_PATH
@@ -29,20 +37,28 @@ _prepare_database()
 st.set_page_config(page_title='SmartFulfill AI',page_icon='📦',layout='wide');st.markdown(CSS,unsafe_allow_html=True)
 NAV=['Warehouse Overview','AI Product Detection','Inventory Management','Customer Orders','Robot Simulation','Route Optimisation','Performance Analytics','About the Project']
 with st.sidebar:
-    st.markdown('# SmartFulfill AI');st.caption('INTELLIGENT WAREHOUSE OPERATIONS'); page=st.radio('Navigation',NAV);st.divider();st.caption('Local simulation · SQLite · CPU inference')
-def heading(title,sub):st.title(title);st.caption(sub)
+    selected=CloudConfig.from_env()
+    st.markdown('# SmartFulfill AI');st.caption('INTELLIGENT WAREHOUSE OPERATIONS'); page=st.radio('Navigation',NAV);st.divider()
+    twin_status=simulation_state()['status'];status_class={'RUNNING':'running','PAUSED':'paused','STOPPED':'stopped'}.get(twin_status,'stopped')
+    st.markdown(f'<div class="sf-system-card"><div class="sf-system-row"><span class="sf-status-dot sf-status-{status_class}"></span>Digital twin · {twin_status}</div><div class="sf-system-meta">Local runtime · {selected.database_backend}</div></div>',unsafe_allow_html=True)
+    st.caption(f"Selected adapters (not live connectivity): {selected.database_backend} · {selected.storage_backend} · {selected.ml_backend} · {selected.iot_backend}")
+def heading(title,sub):
+    st.markdown('<div class="sf-page-kicker">SMARTFULFILL AI · AUTONOMOUS WAREHOUSE INTELLIGENCE</div>',unsafe_allow_html=True)
+    st.title(title);st.caption(sub)
 def metric_row(values):
     cols=st.columns(len(values))
     for col,(label,value) in zip(cols,values):col.metric(label,value)
-def warehouse_plot(route=None):
-    route=set(route or []); xs=[];ys=[];colors=[];symbols=[];texts=[]
+def warehouse_plot(route=None,routes=None):
+    route=set(route or []); routes=routes or []; xs=[];ys=[];colors=[];symbols=[];texts=[]
+    route_colors={'R-01':'#2563eb','R-02':'#dc2626','R-03':'#16a34a','R-04':'#9333ea','R-05':'#ea580c'}
     for y in range(ROWS):
         for x in range(COLS):
             p=(x,y);xs.append(x);ys.append(y)
-            if p in OBSTACLES:colors.append('#26374a');symbols.append('square');texts.append('Obstacle')
+            if p in OBSTACLES:colors.append('#26374a');symbols.append('square');texts.append('Blocked aisle')
             elif p==PACKING:colors.append('#16a085');symbols.append('diamond');texts.append('Packing station')
             elif p in route:colors.append('#54a6ff');symbols.append('circle');texts.append('Optimised path')
             elif p in [(r['x'],r['y']) for r in list_products()]:colors.append('#e9a23b');symbols.append('square');texts.append('Storage location')
+            elif p in SHELVES:colors.append('#9a6a3a');symbols.append('square');texts.append('Shelf')
             else:colors.append('#dce5ef');symbols.append('square');texts.append('Aisle')
     import plotly.graph_objects as go
     fig=go.Figure(go.Scatter(x=xs,y=ys,mode='markers',text=texts,hovertemplate='%{text}<extra></extra>',marker={'size':13,'color':colors,'symbol':symbols,'line':{'width':0.4,'color':'white'}},name='Warehouse'))
@@ -51,17 +67,29 @@ def warehouse_plot(route=None):
     for obstacle in list_dynamic_obstacles():xs.append(obstacle[0]);ys.append(obstacle[1])
     if list_dynamic_obstacles():fig.add_scatter(x=[p[0] for p in list_dynamic_obstacles()],y=[p[1] for p in list_dynamic_obstacles()],mode='markers',name='Dynamic obstacle',marker={'size':18,'color':'#111827','symbol':'x'})
     robots=robot_snapshots()
+    state_colors={'OFFLINE':'#64748b','CHARGING':'#16a34a','PICKING':'#7c3aed','WAITING':'#dc2626','RETURNING':'#f97316','RETURNING_TO_CHARGE':'#65a30d','NAVIGATING':'#1664b5','IDLE':'#0f766e'}
+    for robot in robots:
+        path=robot.get('planned_path') or []
+        if len(path)>1:
+            color=route_colors.get(robot['robot_id'],'#0891b2')
+            fig.add_scatter(x=[cell[0] for cell in path],y=[cell[1] for cell in path],mode='lines',name=f"{robot['robot_id']} active path",line={'color':color,'width':2,'dash':'dot'},opacity=.75)
+    for planned in routes:
+        if not planned.get('path'):continue
+        color=route_colors.get(planned['robot_id'],'#0891b2')
+        p=planned['path']
+        fig.add_scatter(x=[cell[0] for cell in p],y=[cell[1] for cell in p],mode='lines+markers',name=f"{planned['robot_id']} planned route",line={'color':color,'width':3},marker={'size':6,'color':color})
     for robot in robots:
         trail=robot['trail']
         if len(trail)>1:fig.add_scatter(x=[p[0] for p in trail],y=[p[1] for p in trail],mode='lines',name=f"{robot['robot_id']} trail",line={'color':'#60a5fa','width':2},opacity=.55,showlegend=False)
         if robot['destination_x'] is not None and (robot['display_x'],robot['display_y'])!=(robot['destination_x'],robot['destination_y']):
             color='#dc2626' if robot['battery_pct']<=22 else '#1664b5'
             fig.add_annotation(x=robot['destination_x'],y=robot['destination_y'],ax=robot['display_x'],ay=robot['display_y'],xref='x',yref='y',axref='x',ayref='y',showarrow=True,arrowhead=3,arrowsize=1.2,arrowwidth=2,arrowcolor=color,opacity=.8)
-    robot_colors=['#64748b' if r['status']=='OFFLINE' else '#16a34a' if r['state']=='CHARGING' else '#dc2626' if r['battery_pct']<=22 else '#1664b5' for r in robots]
+    robot_colors=['#64748b' if r['status']=='OFFLINE' else '#dc2626' if r['battery_pct']<=22 and r['state']!='CHARGING' else state_colors.get(r['state'],'#64748b') for r in robots]
     robot_labels=[f"{r['robot_id']} · {r['state']} · {r['battery_pct']:.0f}%" for r in robots]
     fig.add_scatter(x=[r['display_x'] for r in robots],y=[r['display_y'] for r in robots],mode='markers+text',text=[f"{r['robot_id']} · {r['state']}" for r in robots],customdata=robot_labels,hovertemplate='%{customdata}<extra></extra>',textposition='top center',name='Robots',marker={'size':21,'color':robot_colors,'symbol':'circle'})
-    fig.update_layout(height=520,showlegend=True,legend=dict(orientation='h',y=1.02),plot_bgcolor='#f8fafc',paper_bgcolor='white',margin=dict(l=10,r=10,t=20,b=10),xaxis=dict(range=[-.5,COLS-.5],dtick=1,showgrid=True,gridcolor='#dfe7ef',title='Column'),yaxis=dict(range=[-.5,ROWS-.5],dtick=1,autorange='reversed',showgrid=True,gridcolor='#dfe7ef',title='Row',scaleanchor='x'))
+    fig.update_layout(height=520,showlegend=True,legend=dict(orientation='h',y=1.02,font={'color':'#c7d9ec'}),font={'color':'#d8e8f7'},plot_bgcolor='#0c1b2d',paper_bgcolor='#0c1b2d',margin=dict(l=10,r=10,t=20,b=10),xaxis=dict(range=[-.5,COLS-.5],constrain='domain',dtick=1,showgrid=True,gridcolor='#1b3046',zerolinecolor='#29435c',tickfont={'color':'#91a8c0'},title='Column'),yaxis=dict(range=[-.5,ROWS-.5],dtick=1,autorange='reversed',showgrid=True,gridcolor='#1b3046',zerolinecolor='#29435c',tickfont={'color':'#91a8c0'},title='Row',scaleanchor='x'))
     return fig
+
 if page=='Warehouse Overview':
     heading('Warehouse Overview','Live status from the local SmartFulfill database and simulator.')
     @st.fragment(run_every=3.0)
@@ -95,7 +123,7 @@ if page=='Warehouse Overview':
     live_control_centre()
 elif page=='AI Product Detection':
     custom_available=CUSTOM_DETECTOR_PATH.exists()
-    heading('AI Product Detection','Real YOLO inference on CPU. Model class names are shown as trained; no substitute detections are generated.')
+    heading('AI Product Detection','Real model inference: local YOLO runs on CPU by default, with an optional configured SageMaker endpoint. Model class names are shown as trained; no substitute detections are generated.')
     if custom_available:
         model_choice=st.radio('Detection model',['Pretrained COCO','Custom warehouse detector'],horizontal=True)
         model_path=None if model_choice=='Pretrained COCO' else str(CUSTOM_DETECTOR_PATH)
@@ -131,10 +159,10 @@ elif page=='AI Product Detection':
     st.divider()
     from ai.sku110k_dataset import dataset_status,DATASET_ID,HF_SOURCE,AUTHORS_SOURCE
     from ai.evaluation import load_saved_evaluation
-    from ai.evaluation_jobs import DATASET_ROOT,job_status,start_dataset_load,start_model_evaluation
+    from ai.evaluation_jobs import DATASET_ROOT,STORAGE_DATASET_ROOT,job_status,start_dataset_load,start_model_evaluation,start_storage_dataset_import,start_sagemaker_training
     st.subheader('Dataset & Model Evaluation')
     st.caption('SKU-110K is a one-class dense retail-object detection benchmark. The sample loader uses 64 images from the authors’ original validation split and downloads only those labeled images.')
-    status=dataset_status(DATASET_ROOT);job=job_status();busy=job['status']=='running'
+    status=dataset_status(DATASET_ROOT);storage_status=dataset_status(STORAGE_DATASET_ROOT);job=job_status();busy=job['status']=='running'
     info_col,button_col=st.columns([1.7,1])
     with info_col:
         st.markdown('**Dataset:** SKU-110K · **Class:** `object` (generic product box) · **Split:** validation')
@@ -144,7 +172,57 @@ elif page=='AI Product Detection':
         if st.button('Load Sample Dataset',disabled=busy or (status['ready'] and status['image_count']>=64),key='load_sku110k'):
             start_dataset_load(64);st.rerun()
         if st.button('Run Evaluation',disabled=busy or not status['ready'],type='primary',key='run_sku_eval'):
-            start_model_evaluation(model_path);st.rerun()
+            st.session_state['evaluation_root']=str(DATASET_ROOT);start_model_evaluation(model_path,DATASET_ROOT);st.rerun()
+    with st.expander('Optional dataset source from configured object storage'):
+        from backend.cloud_config import CloudConfig
+        try:
+            cloud_cfg=CloudConfig.from_env()
+            if cloud_cfg.storage_backend!='s3':
+                st.info('Object storage is not configured. The local SKU-110K sample remains available without AWS.')
+            else:
+                st.markdown(f"**Imported dataset status:** {storage_status['status']} · **Images:** {storage_status.get('image_count',0)} · **Annotations:** {storage_status.get('annotation_count',0):,}")
+                storage_prefix=st.text_input('Versioned dataset object prefix','smartfulfill/datasets/evaluation/sku110k',key='sku_storage_prefix')
+                import_col,eval_col=st.columns(2)
+                with import_col:
+                    if st.button('Import labelled dataset from storage',disabled=busy or storage_status['ready'],key='import_sku_storage'):
+                        start_storage_dataset_import(storage_prefix);st.rerun()
+                with eval_col:
+                    if st.button('Evaluate imported dataset',disabled=busy or not storage_status['ready'],key='eval_sku_storage'):
+                        st.session_state['evaluation_root']=str(STORAGE_DATASET_ROOT);start_model_evaluation(model_path,STORAGE_DATASET_ROOT);st.rerun()
+                st.caption('The importer downloads a versioned manifest, images, and annotation sidecars to a separate local cache, then validates the entire dataset before evaluation. Existing local samples are not overwritten.')
+        except Exception as exc:
+            st.error(f'Cloud storage configuration error: {exc}')
+    try:
+        from backend.cloud_config import CloudConfig
+        cloud_cfg=CloudConfig.from_env()
+        if cloud_cfg.ml_backend=='sagemaker':
+            with st.expander('Optional SageMaker training (may incur AWS charges)'):
+                storage_ready=cloud_cfg.storage_backend=='s3' and bool(cloud_cfg.s3_bucket)
+                if not storage_ready:st.info('Configure S3 storage and a private bucket before preparing SageMaker training data.')
+                st.caption('Training runs only after the confirmed button click, uses your validated local labeled sample, uploads its files to private S3, and starts one bounded CPU job. Provide a compatible ECR training container; no endpoint is created.')
+                st.warning('The job may incur charges for up to the selected runtime. Review the role, container, dataset prefix, output path, region, and AWS cost guide before starting.')
+                job_name=st.text_input('Training job name',value='smartfulfill-sku110k-v1',key='sm_job_name')
+                role_arn=st.text_input('SageMaker execution role ARN',key='sm_role_arn')
+                container_uri=st.text_input('Compatible ECR training image URI',key='sm_image_uri')
+                prefix=st.text_input('Private S3 dataset prefix','smartfulfill/datasets/training/sku110k-v1',key='sm_data_prefix')
+                output=f"s3://{cloud_cfg.s3_bucket}/smartfulfill/models/detection/{job_name.strip()}/"
+                runtime=st.number_input('Maximum job runtime (seconds)',min_value=60,max_value=14400,value=3600,step=300,key='sm_runtime')
+                confirmed=st.checkbox('I reviewed the AWS training job settings and possible charges.',key='sm_confirm')
+                if st.button('Upload labeled data and start SageMaker training',disabled=busy or not confirmed or not status['ready'] or not storage_ready,type='primary',key='sm_start_training'):
+                    start_sagemaker_training(job_name=job_name,role_arn=role_arn,training_image_uri=container_uri,
+                        dataset_prefix=prefix,output_prefix=output,max_runtime_seconds=int(runtime));st.rerun()
+                st.markdown('**Check an existing training job**')
+                status_job=st.text_input('SageMaker training job name to inspect',value=st.session_state.get('sm_last_job_name',''),key='sm_status_job')
+                if st.button('Check training job status',disabled=not status_job.strip(),key='sm_check_status'):
+                    try:
+                        from backend.sagemaker_adapter import SageMakerAdapter
+                        st.session_state['sm_training_status']=SageMakerAdapter.from_config(cloud_cfg).training_status(status_job.strip())
+                    except Exception as exc:st.error(f'Training status could not be retrieved: {exc}')
+                if st.session_state.get('sm_training_status'):
+                    training_info=st.session_state['sm_training_status']
+                    st.info(f"Job {training_info['job_name']} · {training_info['status']} · artifact: {training_info.get('artifact_uri') or 'not available'}")
+    except Exception as exc:
+        st.error(f'SageMaker training configuration error: {exc}')
     @st.fragment(run_every=1.0 if busy else None)
     def dataset_evaluation_panel():
         current=job_status()
@@ -155,7 +233,18 @@ elif page=='AI Product Detection':
             fraction=current['progress'] if current['total'] else 0.0
             st.progress(min(1.0,max(0.0,fraction)),text=current['message'] or 'Working…')
         elif current['status']=='error':st.error(current['error'] or 'Dataset operation failed.')
-        saved=load_saved_evaluation(DATASET_ROOT)
+        elif current['status']=='completed' and current.get('kind')=='sagemaker_training':
+            result=current.get('result') or {}
+            if result.get('job_name'):st.session_state['sm_last_job_name']=result['job_name']
+            st.success(f"SageMaker training job submitted: {result.get('job_name','unknown')} · {result.get('dataset',{}).get('images',0)} validated images · status: {result.get('status','unknown')}.")
+        elif current['status']=='completed' and current.get('kind')=='evaluation':
+            result=current.get('result') or {}
+            if result.get('report_storage_status')=='upload_failed':
+                st.warning(f"Evaluation completed and remains saved locally; S3 report upload failed ({result.get('report_storage_error_type','error')}).")
+            elif result.get('report_storage_status')=='uploaded':
+                st.caption(f"Evaluation report also stored in S3: {result.get('report_storage_key')}")
+        selected_eval_root=Path(st.session_state.get('evaluation_root',str(DATASET_ROOT)))
+        saved=load_saved_evaluation(selected_eval_root)
         if saved:
             st.markdown('#### Evaluation results')
             st.caption(f"{saved['dataset_name']} · {saved['evaluated_image_count']} validation images · {saved['evaluated_at']} · checkpoint `{saved['model_checkpoint']}`")
@@ -176,6 +265,29 @@ elif page=='AI Product Detection':
         else:
             st.caption('Evaluation pending — load the sample dataset and run model evaluation.')
     dataset_evaluation_panel()
+    with st.expander('Optional object storage and AWS configuration'):
+        from backend.cloud_health import configuration_status
+        from backend.cloud_config import CloudConfig
+        try:
+            cfg=CloudConfig.from_env()
+            states=configuration_status(cfg)
+            st.dataframe(pd.DataFrame([{'Service':v['service'],'Configuration status':v['status']} for v in states.values()]),hide_index=True,width='stretch')
+            st.caption('Configured integrations have not been health-probed. AWS credentials are resolved by the SDK and are never displayed. Local inference, SQLite and simulation remain available.')
+            if source is not None:
+                if st.button('Save current image to selected object storage',key='store_detection_image'):
+                    import io
+                    from uuid import uuid4
+                    from pathlib import PurePosixPath
+                    from backend.storage import get_storage
+                    name=getattr(source,'name','camera.jpg')
+                    suffix=PurePosixPath(name).suffix.lower()
+                    if suffix not in {'.jpg','.jpeg','.png'}:suffix='.jpg'
+                    try:
+                        key=f"smartfulfill/detection-results/{uuid4().hex}{suffix}"
+                        info=get_storage(cfg).upload_stream(key,io.BytesIO(source.getvalue()),content_type={'jpg':'image/jpeg','jpeg':'image/jpeg','png':'image/png'}[suffix.lstrip('.')],metadata={'origin':'ai-product-detection'})
+                        st.success(f"Saved {info.key} ({info.size:,} bytes) using {cfg.storage_backend} storage.")
+                    except Exception as exc:st.error(f"Image was not saved: {exc}")
+        except Exception as exc:st.error(f'Optional cloud configuration error: {exc}')
     with connect() as c:hist=[dict(r) for r in c.execute('SELECT * FROM detection_history ORDER BY id DESC LIMIT 100')]
     if hist:st.dataframe(pd.DataFrame(hist),hide_index=True,width="stretch")
 elif page=='Inventory Management':
@@ -226,6 +338,15 @@ elif page=='Inventory Management':
             st.plotly_chart(chart,width='stretch',key='demand_forecast_chart')
         else:st.info('Forecast pending: complete more orders across at least five distinct days before using a moving-average projection.')
     else:st.info('Add products to see their stock and forecast status.')
+    with st.expander('Chronological forecast backtest'):
+        if forecast_rows:
+            forecast_product=st.selectbox('Product for forecast evaluation',[r['product_id'] for r in forecast_rows],format_func=lambda pid:next(f"{r['name']} ({r['sku']})" for r in forecast_rows if r['product_id']==pid),key='forecast_eval_product')
+            if st.button('Evaluate moving-average forecast',key='evaluate_forecast'):
+                st.session_state['forecast_eval_result']=compare_forecast_methods(forecast_product)
+            evaluation=st.session_state.get('forecast_eval_result')
+            if evaluation:
+                st.caption(evaluation['split']+' · MAPE is computed over non-zero actual days only.')
+                st.dataframe(pd.DataFrame([{'Method':name,'Status':v['status'],'Train days':v.get('train_days'),'Holdout days':v.get('holdout_days'),'MAE':v.get('mae'),'RMSE':v.get('rmse'),'MAPE %':v.get('mape_pct'),'Bias units/day':v.get('bias_units_per_day'),'Reason':v.get('message')} for name,v in evaluation['methods'].items()]),hide_index=True,width='stretch')
 elif page=='Customer Orders':
     heading('Customer Orders','Create and track orders. Stock is checked when submitted and deducted atomically only on successful fulfilment.')
     products=list_products()
@@ -249,6 +370,16 @@ elif page=='Customer Orders':
             try:cancel_order(oid);st.success('Order cancelled.');st.rerun()
             except Exception as e:st.error(str(e))
     else:st.info('No orders have been submitted.')
+    with st.expander('Read-only intelligent batch preview'):
+        st.caption('Groups currently pending orders by priority and nearby/shared pick locations. Travel estimates compare separate trips against one combined picking tour. This preview does not reserve additional stock, create tasks, or modify orders.')
+        batch_capacity=st.slider('Maximum orders per batch',1,8,3,key='batch_capacity')
+        if st.button('Preview pending order batches',key='preview_order_batches'):
+            st.session_state['order_batch_preview']=preview_order_batches(max_orders=batch_capacity)
+        batch_preview=st.session_state.get('order_batch_preview')
+        if batch_preview:
+            if batch_preview['batches']:
+                st.dataframe(pd.DataFrame([{'Orders':', '.join(f"#{o['id']} ({o['priority']})" for o in b['orders']),'Robot estimate':b['batch_robot'],'Pick cells':len(b['pick_cells']),'Separate trips':b['individual_trips'],'Batch trips':b['batch_trips'],'Separate distance':b['individual_distance'],'Batch distance':b['batch_distance'],'Distance difference (cells)':b['distance_delta']} for b in batch_preview['batches']]),hide_index=True,width='stretch')
+            else:st.info('No pending orders are available to preview.')
 elif page=='Robot Simulation':
     state=simulation_state();heading('Robot Simulation',f"Live warehouse digital twin · {state['status']} · tick {state['tick']} · movement and order work only advance while RUNNING.")
     a,b,c,d,e=st.columns(5)
@@ -299,7 +430,15 @@ elif page=='Robot Simulation':
         active_picks=[o for o in order_board() if o['simulation_phase']=='PICKING' and int(o['picked_count'])==0]
         if active_picks:
             order_id=st.selectbox('Order with no completed picks',[o['id'] for o in active_picks],format_func=lambda oid:f"Order #{oid} · robot {next(o['robot_id'] for o in active_picks if o['id']==oid)}",key='unavailable_product_order')
-            if st.button('Simulate product unavailable at next pick',key='fail_unavailable_product'):
+            selected_job=next(o for o in active_picks if o['id']==order_id)
+            reassign_col,failure_col=st.columns(2)
+            if reassign_col.button('Take robot offline and reassign',key='reassign_pre_pick_job',disabled=int(selected_job.get('pick_wait_ticks',0))>0,help='Only enabled before the robot begins its first pick. A safe idle replacement must be available.'):
+                try:
+                    result=reassign_unstarted_job(selected_job['robot_id'])
+                    st.success(f"Order #{result['order_id']} reassigned from {result['previous_robot_id']} to {result['robot_id']}; the original robot is offline.")
+                    st.rerun()
+                except Exception as exc:st.error(str(exc))
+            if failure_col.button('Simulate product unavailable at next pick',key='fail_unavailable_product'):
                 try:
                     result=simulate_product_unavailable(order_id)
                     st.warning(f"Order #{result['order_id']} failed before a pick. No inventory was deducted; {result['robot_id']} was released.")
@@ -333,26 +472,85 @@ elif page=='Robot Simulation':
     st.caption('Existing manual fulfilment remains available from Customer Orders. The autonomous digital twin is opt-in and uses the same inventory/order records.')
 elif page=='Route Optimisation':
     heading('Route Optimisation','A* grid navigation with a nearest-neighbour multi-stop heuristic; it is practical, not globally optimal.')
-    products=list_products();ids=st.multiselect('Select products to pick', [p['id'] for p in products],format_func=lambda i:next(p['name'] for p in products if p['id']==i));robot=st.selectbox('Starting robot',list(STARTS),format_func=lambda r:f"{r} at {STARTS[r]}");start=STARTS[robot];stops=[(next(p for p in products if p['id']==i)['x'],next(p for p in products if p['id']==i)['y']) for i in ids]
-    if st.button('Calculate routes'):
-        if not stops:st.warning('Select at least one product location.')
-        else:
-            result=optimise_stops(start,stops,PACKING,OBSTACLES|set(list_dynamic_obstacles()));st.session_state['route_calc']=result
-    result=st.session_state.get('route_calc')
-    if result:
-        if result['path']:
-            baseline=result['baseline_distance'];smart=result['distance'];st.write(f"**Baseline sequential:** {baseline} cells · **Nearest-neighbour optimized:** {smart} cells · Estimated travel at 1 cell/s: {smart:.1f} seconds. Baseline preserves the selected product order; the heuristic reorders stops.")
-            st.plotly_chart(warehouse_plot(result['path']),width="stretch")
-            st.write('Optimized stop order:',result['order'])
-            comparison=compare_routes(start,stops,PACKING,OBSTACLES|set(list_dynamic_obstacles()))
-            st.subheader('Same-start, same-stops route strategy comparison')
-            st.caption('Exact A* stop-order search checks every stop order only up to six locations. Larger tours use the nearest-neighbour A* heuristic and are not labeled globally optimal.')
-            st.dataframe(pd.DataFrame([{k:v for k,v in value.items() if k not in ('path','order')}|{'strategy':name} for name,value in comparison['strategies'].items() if value['path']],),hide_index=True,width='stretch')
-        else:st.error('No valid route exists to one or more selected destinations.')
+    products=list_products();robots=robot_snapshots();ids=st.multiselect('Select products to pick', [p['id'] for p in products],format_func=lambda i:next(p['name'] for p in products if p['id']==i));mode=st.radio('Route planning mode',['Single robot','Coordinated multi-robot'],horizontal=True,key='route_mode')
+    selected_products=[p for p in products if p['id'] in ids];dynamic_blocked=OBSTACLES|set(list_dynamic_obstacles())
+    if mode=='Coordinated multi-robot':
+        available=[r for r in robots if r['status']=='AVAILABLE' and r['state']=='IDLE' and r['current_job_id'] is None]
+        robot_ids=st.multiselect('Participating available robots',[r['robot_id'] for r in available],default=[r['robot_id'] for r in available],key='coordinated_robots')
+        priority=st.selectbox('Planning priority',['NORMAL','LOW','HIGH','URGENT'],key='coordinated_route_priority',help='Priority orders the preview planning sequence. It does not assign or execute a persistent task.')
+        if st.button('Calculate coordinated routes',type='primary'):
+            if not selected_products:st.warning('Select at least one product destination.')
+            elif not robot_ids:st.warning('Select at least one idle, available robot.')
+            else:
+                planning_robots=[{'robot_id':r['robot_id'],'position':(r['x'],r['y']),'available':True,'status':r['state'],'battery_pct':r['battery_pct'],'priority':priority} for r in available if r['robot_id'] in robot_ids]
+                participating={r['robot_id'] for r in planning_robots}
+                occupied={(r['x'],r['y']) for r in robots if r['robot_id'] not in participating}
+                planning_blocked=dynamic_blocked|occupied
+                destinations=[{'id':p['id'],'name':p['name'],'cell':(p['x'],p['y'])} for p in selected_products]
+                result=plan_coordinated_routes(planning_robots,destinations,planning_blocked)
+                st.session_state['coordinated_route_result']=result
+        coordinated=st.session_state.get('coordinated_route_result')
+        if coordinated:
+            st.subheader('Coordinated route preview')
+            st.caption('Distinct product locations are allocated greedily using A* leg distance; each assigned tour uses the existing nearest-neighbour optimizer. Routes reserve cells by timestep and are replanned around earlier reservations when possible. This preview does not create or change orders.')
+            route_rows=[]
+            for planned in coordinated['routes']:
+                product_names={p['id']:p['name'] for p in selected_products}
+                route_rows.append({'Robot':planned['robot_id'],'Priority':planned.get('priority'),'Status':planned['status'],'Battery':f"{next(r['battery_pct'] for r in robots if r['robot_id']==planned['robot_id']):.0f}%",'Assigned products':', '.join(product_names.get(v,str(v)) for v in planned['assigned_destinations']) or 'None','Destination':planned['destination'],'Route distance (cells)':planned['distance'],'Wait steps':planned.get('wait_steps',0),'Replans':planned.get('replans',0),'Route progress':f"{len(planned['path'])-1} time steps" if planned['path'] else 'No safe route','Route':planned['path']})
+            if route_rows:st.dataframe(pd.DataFrame(route_rows),hide_index=True,width='stretch')
+            if coordinated['routes']:st.plotly_chart(warehouse_plot(routes=coordinated['routes']),width='stretch',key='coordinated_routes_plot')
+            if coordinated['assignments']:st.dataframe(pd.DataFrame(coordinated['assignments']),hide_index=True,width='stretch')
+            if coordinated['conflicts']:
+                st.warning('Route conflicts detected or resolved during replanning.')
+                st.dataframe(pd.DataFrame(coordinated['conflicts']),hide_index=True,width='stretch')
+            else:st.success('No shared-cell or head-on movement conflicts remain in the proposed routes.')
+            if coordinated['unreachable']:st.error('Unreachable product destinations:');st.dataframe(pd.DataFrame(coordinated['unreachable']),hide_index=True,width='stretch')
+            if coordinated['excluded_robots']:st.info('Unavailable robots excluded: '+', '.join(r['robot_id'] for r in coordinated['excluded_robots']))
+    else:
+        robot_ids=[r['robot_id'] for r in robots]
+        robot=st.selectbox('Starting robot',robot_ids,format_func=lambda rid:(lambda r:f"{rid} at ({r['x']}, {r['y']}) · {r['state']}")(next(item for item in robots if item['robot_id']==rid)))
+        selected_robot=next(r for r in robots if r['robot_id']==robot);start=(selected_robot['x'],selected_robot['y']);stops=[(p['x'],p['y']) for p in selected_products]
+        occupied={(r['x'],r['y']) for r in robots if r['robot_id']!=robot}
+        occupied|={(r['move_target_x'],r['move_target_y']) for r in robots if r['robot_id']!=robot and r['move_target_x'] is not None and r['move_progress']<1}
+        route_blocked=dynamic_blocked|occupied
+        if st.button('Calculate routes'):
+            if not stops:st.warning('Select at least one product location.')
+            else:
+                result=optimise_stops(start,stops,PACKING,route_blocked);st.session_state['route_calc']=result
+                st.session_state['route_calc_start']=start;st.session_state['route_calc_blocked']=route_blocked
+        result=st.session_state.get('route_calc')
+        if result:
+            if result['path']:
+                baseline=result['baseline_distance'];smart=result['distance'];st.write(f"**Baseline sequential:** {baseline} cells · **Nearest-neighbour optimized:** {smart} cells · Estimated travel at 1 cell/s: {smart:.1f} seconds. Baseline preserves the selected product order; the heuristic reorders stops.")
+                st.plotly_chart(warehouse_plot(result['path']),width='stretch')
+                st.write('Optimized stop order:',result['order'])
+                route_start=tuple(st.session_state.get('route_calc_start',start));route_blocks=set(st.session_state.get('route_calc_blocked',route_blocked))
+                comparison=compare_routes(route_start,stops,PACKING,route_blocks)
+                st.subheader('Same-start, same-stops route strategy comparison')
+                st.caption('Exact A* stop-order search checks every stop order only up to six locations. Larger tours use the nearest-neighbour A* heuristic and are not labeled globally optimal.')
+                st.dataframe(pd.DataFrame([{k:v for k,v in value.items() if k not in ('path','order')}|{'strategy':name} for name,value in comparison['strategies'].items() if value['path']],),hide_index=True,width='stretch')
+                st.subheader('Shortest path vs observed-congestion-aware route')
+                st.caption('Both routes use the same start, stop order, destination, and current occupied/blocked cells. The second route adds a soft cost from actual waiting and reroute events recorded in the last 24 hours; it is an explainable heuristic, not a trained congestion predictor. Travel seconds use the existing 1-cell/second simulation estimate.')
+                congestion_counts=observed_cell_congestion(window_hours=24)
+                congestion_routes=compare_congestion_routes(route_start,result['order'],PACKING,route_blocks,congestion_counts,cells_per_second=1.0)
+                congestion_rows=[]
+                chart_routes=[]
+                for label,planned in congestion_routes.items():
+                    congestion_rows.append({'Strategy':label,'Distance (cells)':planned['distance'],'Estimated travel (s)':round(planned['estimated_seconds'],1) if planned['estimated_seconds'] is not None else None,'Observed-event cost':round(planned['observed_penalty'],1) if planned['observed_penalty'] is not None else None})
+                    if planned['path']:chart_routes.append({'robot_id':'R-01' if label=='Shortest path' else 'R-02','path':planned['path']})
+                st.dataframe(pd.DataFrame(congestion_rows),hide_index=True,width='stretch')
+                if chart_routes:st.plotly_chart(warehouse_plot(routes=chart_routes),width='stretch',key='congestion_route_comparison')
+                if not congestion_counts:st.info('No waiting or reroute events were recorded in the last 24 hours, so the congestion-aware cost currently has no observed hotspot penalties.')
+            else:st.error('No valid route exists to one or more selected destinations.')
 elif page=='Performance Analytics':
     heading('Performance Analytics','Metrics are computed from persisted simulation and order records. These are prototype simulation results, not Amazon operating statistics.')
     s=summary();stats=live_metrics();fleet=robot_snapshots();utilization=sum(r['utilization_pct'] for r in fleet)/len(fleet) if fleet else 0
-    metric_row([('Orders received',len(list_orders())),('Completed',s['completed']),('Open',s['pending']),('Completed today',stats['throughput']),('Average fulfilment',f"{s['avg_seconds']:.2f}s"),('Robot travel',f"{s['distance']:.0f} cells"),('Fleet utilization',f'{utilization:.1f}%'),('Detections recorded',s['detections'])])
+    metric_row([('Orders received',len(list_orders())),('Completed',s['completed']),('Open',s['pending']),('Completed today',stats['throughput'])])
+    metric_row([('Average fulfilment',f"{s['avg_seconds']:.2f}s"),('Robot travel',f"{s['distance']:.0f} cells"),('Fleet utilization',f'{utilization:.1f}%'),('Detections recorded',s['detections'])])
+    twin_metrics=digital_twin_metrics()
+    metric_row([('Active robots',twin_metrics['active_robots']),('Completed orders',twin_metrics['completed_orders']),('Pending orders',twin_metrics['pending_orders']),('Average fulfilment',f"{twin_metrics['average_fulfilment_seconds']:.2f}s")])
+    metric_row([('Robot utilization',f"{twin_metrics['robot_utilization_pct']:.1f}%"),('Average travel / order',f"{twin_metrics['average_travel_distance']:.1f} cells"),('Blocked-route events',twin_metrics['blocked_route_events']),('Task reassignments',twin_metrics['task_reassignments'])])
+    st.caption('These digital-twin metrics are calculated from local robot, fulfilment, order, and activity records. Average travel is per completed fulfilment record; utilization is busy simulator ticks divided by recorded busy plus idle ticks.')
     trend=order_trend();stock=category_stock();a,b=st.columns(2)
     with a:
         st.subheader('Daily fulfilment trend')
@@ -367,6 +565,11 @@ elif page=='Performance Analytics':
         utilization_frame=pd.DataFrame([{'robot_id':r['robot_id'],'utilization_pct':r['utilization_pct'],'state':r['state']} for r in fleet])
         utilization_chart=px.bar(utilization_frame,x='robot_id',y='utilization_pct',color='state',range_y=[0,100],labels={'robot_id':'Robot','utilization_pct':'Busy ticks (%)','state':'Current state'},title='Share of recorded simulator ticks spent busy')
         st.plotly_chart(utilization_chart,width='stretch',key='robot_utilization_chart')
+    st.subheader('Congestion data readiness')
+    congestion=congestion_data_snapshot()
+    st.info(congestion['message'])
+    metric_row([('Traffic observations',congestion['observations']),('Waiting events',congestion['event_totals']['robot_waiting']),('Reroutes',congestion['event_totals']['route_recalculated']),('Labelled outcomes',congestion['labeled_outcomes'])])
+    if congestion['regions']:st.dataframe(pd.DataFrame(congestion['regions']),hide_index=True,width='stretch')
     st.subheader('Baseline vs SmartFulfill simulated experiment')
     st.caption('Reproducible local simulation using the current warehouse map, the same sampled product locations and obstacles for each strategy. These are prototype results, not real-world or Amazon statistics.')
     seed=st.number_input('Experiment seed',min_value=0,value=42,step=1);count=st.slider('Scenarios',3,30,12)

@@ -17,13 +17,17 @@ from backend.order_service import create_order
 from backend.warehouse_service import ensure_robots
 from robotics.astar import astar,path_length
 from robotics.route_optimizer import optimise_stops
+from robotics.task_allocator import allocate_tasks,DEFAULT_CAPACITY_UNITS
 from robotics.warehouse_map import (ROWS,COLS,PACKING,DISPATCH,STARTS,OBSTACLES,
     CHARGING_STATIONS,PICKING_STATIONS,ENTRANCES,valid)
 
 SIM_STEP_SECONDS=0.25
 MOVE_BATTERY_PER_CELL=0.7
+PICK_BATTERY_PER_STOP=0.3
+BATTERY_SAFETY_RESERVE=10.0
 LOW_BATTERY=22.0
 CHARGE_TARGET=85.0
+ROBOT_CARRYING_CAPACITY_UNITS=DEFAULT_CAPACITY_UNITS
 
 def simulation_state():
     with connect() as c:
@@ -149,6 +153,111 @@ def set_robot_battery(robot_id, battery_pct):
     return battery_pct
 
 
+def reassign_unstarted_job(robot_id):
+    """Take an assigned robot offline and safely move its pre-pick job.
+
+    Reassignment is allowed only before any product has been deducted or
+    picked. A replacement must be idle, available, within simulated carrying
+    capacity, route-reachable, and have enough battery reserve. If no safe
+    replacement exists, the transaction makes no state changes.
+    """
+    robot_id = str(robot_id)
+    with transaction() as c:
+        source = c.execute("""SELECT r.x,r.y,rt.current_job_id,rt.battery_pct,j.order_id,
+            j.picking_task_id,j.stops_json,j.picked_count,j.pick_wait_ticks,j.phase
+            FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id
+            LEFT JOIN simulation_jobs j ON j.id=rt.current_job_id
+            WHERE r.robot_id=?""", (robot_id,)).fetchone()
+        if not source:
+            raise ValueError('Robot not found.')
+        if source['current_job_id'] is None or source['phase'] not in ('PICKING',):
+            raise ValueError('Choose a robot assigned to an active pre-pick task.')
+        if int(source['picked_count']) != 0:
+            raise ValueError('A task can only be reassigned before its first pick.')
+        if int(source['pick_wait_ticks']) != 0:
+            raise ValueError('A task cannot be reassigned after its pick operation has started.')
+        if c.execute('SELECT 1 FROM order_items WHERE order_id=? AND deducted=1', (source['order_id'],)).fetchone():
+            raise ValueError('This order already has deducted stock and cannot be reassigned.')
+
+        lines = c.execute('''SELECT oi.quantity,i.x,i.y,i.quantity AS stock FROM order_items oi
+            JOIN inventory i ON i.product_id=oi.product_id WHERE oi.order_id=?''',
+            (source['order_id'],)).fetchall()
+        load_units = sum(int(row['quantity']) for row in lines)
+        stops_json = json.loads(source['stops_json'] or '[]')
+        stops = [tuple((stop['x'], stop['y'])) for stop in stops_json if not stop.get('picked')]
+        obstacles = _blocked(c)
+        home = min(CHARGING_STATIONS, key=lambda p: abs(p[0]-PACKING[0])+abs(p[1]-PACKING[1]))
+        return_path = astar(PACKING, home, obstacles)
+        return_distance = path_length(return_path) if return_path else 0
+        speed_row = c.execute('SELECT speed FROM simulation_state WHERE id=1').fetchone()
+        speed = float(speed_row['speed']) if speed_row else 1.0
+        options = []
+        replacements = c.execute('''SELECT r.robot_id,r.x,r.y,rt.battery_pct,rt.busy_ticks,rt.idle_ticks
+            FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id
+            WHERE r.robot_id<>? AND r.status='AVAILABLE' AND rt.state='IDLE'
+              AND rt.current_job_id IS NULL ORDER BY r.robot_id''', (robot_id,)).fetchall()
+        for replacement in replacements:
+            if load_units > ROBOT_CARRYING_CAPACITY_UNITS:
+                continue
+            occupied = {(row['x'], row['y']) for row in c.execute(
+                'SELECT x,y FROM robots WHERE robot_id NOT IN (?,?)', (robot_id, replacement['robot_id']))}
+            occupied |= {(row['move_target_x'], row['move_target_y']) for row in c.execute(
+                '''SELECT move_target_x,move_target_y FROM robot_runtime
+                   WHERE robot_id NOT IN (?,?) AND move_target_x IS NOT NULL AND move_progress<1''',
+                (robot_id, replacement['robot_id']))}
+            route = optimise_stops((replacement['x'], replacement['y']), stops, PACKING,
+                                   obstacles | occupied)
+            if not route['path']:
+                continue
+            required = ((route['distance'] + return_distance) * MOVE_BATTERY_PER_CELL
+                        + len(set(stops)) * PICK_BATTERY_PER_STOP + BATTERY_SAFETY_RESERVE)
+            if float(replacement['battery_pct']) < required:
+                continue
+            workload = replacement['busy_ticks'] / max(1, replacement['busy_ticks'] + replacement['idle_ticks'])
+            options.append((workload, route['distance'], -float(replacement['battery_pct']),
+                            replacement['robot_id'], dict(replacement), route, required))
+        if not options:
+            raise ValueError('No idle robot has enough capacity, battery reserve, and a safe route to take this job.')
+
+        _workload, _distance, _battery, _rid, replacement, route, required = min(options, key=lambda item:item[:4])
+        by_cell = {(stop['x'], stop['y']): stop for stop in stops_json if not stop.get('picked')}
+        ordered_stops = [by_cell[cell] for cell in route['order']]
+        reordered_stops = ordered_stops + [stop for stop in stops_json if stop.get('picked')]
+        job_id = int(source['current_job_id'])
+        new_robot_id = replacement['robot_id']
+        task_id = int(source['picking_task_id'])
+        order_id = int(source['order_id'])
+        estimated = route['distance'] / max(speed, 0.5) + len(ordered_stops) * 0.75 + 4
+
+        c.execute('''UPDATE simulation_jobs SET robot_id=?,stops_json=?,route_json=?,route_index=0,
+            start_distance=(SELECT total_distance FROM robots WHERE robot_id=?),baseline_distance=?,
+            estimated_seconds=?,updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+            (new_robot_id, json.dumps(reordered_stops), json.dumps(route['path']), new_robot_id,
+             route['baseline_distance'] or route['distance'], estimated, job_id))
+        c.execute('UPDATE picking_tasks SET robot_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                  (new_robot_id, task_id))
+        c.execute('UPDATE orders SET robot_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                  (new_robot_id, order_id))
+        c.execute("UPDATE robots SET status='OFFLINE' WHERE robot_id=?", (robot_id,))
+        c.execute('''UPDATE robot_runtime SET current_job_id=NULL,state='OFFLINE',destination_x=NULL,
+            destination_y=NULL,route_json='[]',route_index=0,move_target_x=NULL,move_target_y=NULL,
+            move_progress=0,eta_seconds=0,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?''', (robot_id,))
+        first_stop = tuple(route['order'][0]) if route['order'] else PACKING
+        c.execute("UPDATE robots SET status='BUSY' WHERE robot_id=?", (new_robot_id,))
+        c.execute('''UPDATE robot_runtime SET current_job_id=?,state='NAVIGATING',destination_x=?,
+            destination_y=?,route_json=?,route_index=0,eta_seconds=?,updated_at=CURRENT_TIMESTAMP
+            WHERE robot_id=?''',
+            (job_id, first_stop[0], first_stop[1], json.dumps(route['path']), estimated, new_robot_id))
+        record_event(c, 'robot_task_reassigned',
+                     f'Order #{order_id} was reassigned from {robot_id} to {new_robot_id} before the first pick.',
+                     order_id, new_robot_id, {'previous_robot_id': robot_id, 'new_robot_id': new_robot_id,
+                     'route_distance': route['distance'], 'load_units': load_units,
+                     'capacity_units': ROBOT_CARRYING_CAPACITY_UNITS, 'required_battery_pct': required,
+                     'reason': 'pre-pick robot unavailable'})
+    return {'order_id': order_id, 'previous_robot_id': robot_id, 'robot_id': new_robot_id,
+            'route_distance': route['distance'], 'status': 'REASSIGNED'}
+
+
 def simulate_product_unavailable(order_id):
     """Fail an unstarted picking job without deducting any order stock.
 
@@ -199,6 +308,20 @@ def _order_stops(items,optimized_order):
         entry['products'].append({'product_id':item['product_id'],'name':item['name'],'quantity':item['quantity']})
     return [by_cell[p] for p in optimized_order]
 
+
+def _charging_option(c,robot_id,position,blocked,occupied):
+    """Return the nearest reachable unreserved single-capacity charger."""
+    reserved={tuple((r['destination_x'],r['destination_y'])) for r in c.execute(
+        """SELECT destination_x,destination_y FROM robot_runtime
+           WHERE robot_id<>? AND destination_x IS NOT NULL
+             AND state IN('RETURNING_TO_CHARGE','CHARGING')""",(robot_id,))}
+    options=[]
+    for station in CHARGING_STATIONS:
+        if station in occupied or station in reserved:continue
+        path=astar(position,station,blocked|occupied)
+        if path:options.append((path_length(path),station,path))
+    return min(options,key=lambda item:(item[0],item[1])) if options else None
+
 def _queue_and_assign(c,tick,speed):
     pending=c.execute("""SELECT o.id,o.customer,COALESCE(rt.priority,'NORMAL') priority,COALESCE(rt.lifecycle,'PLACED') lifecycle
         FROM orders o LEFT JOIN order_runtime rt ON rt.order_id=o.id WHERE o.status='PENDING'
@@ -208,33 +331,38 @@ def _queue_and_assign(c,tick,speed):
             c.execute("UPDATE order_runtime SET lifecycle='VALIDATED' WHERE order_id=?",(order['id'],))
             record_event(c,'order_validated',f"Order #{order['id']} inventory validated.",order_id=order['id'])
         c.execute("UPDATE order_runtime SET lifecycle='QUEUED' WHERE order_id=? AND lifecycle='VALIDATED'",(order['id'],))
-    robots=c.execute("SELECT r.robot_id,r.x,r.y,rt.battery_pct FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id WHERE r.status='AVAILABLE' AND rt.state='IDLE' AND rt.current_job_id IS NULL ORDER BY r.robot_id").fetchall()
-    blocked=_blocked(c)
-    for robot in robots:
-        occupied={(r['x'],r['y']) for r in c.execute('SELECT x,y FROM robots WHERE robot_id<>?',(robot['robot_id'],))}
-        occupied|={(r['move_target_x'],r['move_target_y']) for r in c.execute('SELECT move_target_x,move_target_y FROM robot_runtime WHERE robot_id<>? AND move_target_x IS NOT NULL',(robot['robot_id'],))}
-        chosen=None
-        for order in pending:
-            if c.execute('SELECT 1 FROM simulation_jobs WHERE order_id=?',(order['id'],)).fetchone():continue
-            lines=[dict(r) for r in c.execute('SELECT oi.product_id,oi.quantity,p.name,i.x,i.y,i.quantity stock FROM order_items oi JOIN products p ON p.id=oi.product_id JOIN inventory i ON i.product_id=p.id WHERE oi.order_id=?',(order['id'],))]
-            if not lines or any(i['stock']<i['quantity'] for i in lines):continue
-            stops=[(i['x'],i['y']) for i in lines]
+    robot_rows=c.execute("""SELECT r.robot_id,r.x,r.y,r.status,rt.state,rt.current_job_id,rt.battery_pct,
+        rt.busy_ticks,rt.idle_ticks FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id
+        WHERE r.status='AVAILABLE' AND rt.state='IDLE' AND rt.current_job_id IS NULL ORDER BY r.robot_id""").fetchall()
+    blocked=_blocked(c);robot_inputs=[];task_inputs=[];line_by_order={};order_by_id={};candidate_routes={}
+    for source in robot_rows:
+        robot=dict(source);rid=robot['robot_id']
+        robot['position']=(robot['x'],robot['y']);robot['available']=True
+        robot['workload']=robot['busy_ticks']/max(1,robot['busy_ticks']+robot['idle_ticks'])
+        robot_inputs.append(robot)
+    for order in pending:
+        if c.execute('SELECT 1 FROM simulation_jobs WHERE order_id=?',(order['id'],)).fetchone():continue
+        lines=[dict(r) for r in c.execute('SELECT oi.product_id,oi.quantity,p.name,i.x,i.y,i.quantity stock FROM order_items oi JOIN products p ON p.id=oi.product_id JOIN inventory i ON i.product_id=p.id WHERE oi.order_id=?',(order['id'],))]
+        if not lines or any(i['stock']<i['quantity'] for i in lines):continue
+        order_id=order['id'];line_by_order[order_id]=lines;order_by_id[order_id]=dict(order)
+        task_inputs.append({'task_id':order_id,'priority':order['priority'],'load_units':sum(int(i['quantity']) for i in lines)})
+        stops=[(i['x'],i['y']) for i in lines]
+        home=min(CHARGING_STATIONS,key=lambda p:abs(p[0]-PACKING[0])+abs(p[1]-PACKING[1]))
+        charge_route=astar(PACKING,home,blocked)
+        return_distance=path_length(charge_route) if charge_route else 0
+        for robot in robot_rows:
+            rid=robot['robot_id']
+            occupied={(r['x'],r['y']) for r in c.execute('SELECT x,y FROM robots WHERE robot_id<>?',(rid,))}
+            occupied|={(r['move_target_x'],r['move_target_y']) for r in c.execute('SELECT move_target_x,move_target_y FROM robot_runtime WHERE robot_id<>? AND move_target_x IS NOT NULL AND move_progress<1',(rid,))}
             route=optimise_stops((robot['x'],robot['y']),stops,PACKING,blocked|occupied)
             if not route['path']:continue
-            home=min(CHARGING_STATIONS,key=lambda p:abs(p[0]-PACKING[0])+abs(p[1]-PACKING[1]))
-            charge_route=astar(PACKING,home,blocked)
-            needed=(route['distance']+(path_length(charge_route) if charge_route else 0))*MOVE_BATTERY_PER_CELL+10
-            if robot['battery_pct']<needed:
-                charger=min(CHARGING_STATIONS,key=lambda p:abs(robot['x']-p[0])+abs(robot['y']-p[1]))
-                path=astar((robot['x'],robot['y']),charger,blocked|occupied)
-                if path:
-                    c.execute("UPDATE robot_runtime SET state='RETURNING_TO_CHARGE',destination_x=?,destination_y=?,route_json=?,route_index=0 WHERE robot_id=?",(*charger,json.dumps(path),robot['robot_id']))
-                    c.execute("UPDATE robots SET status='BUSY' WHERE robot_id=?",(robot['robot_id'],))
-                    record_event(c,'robot_battery_low',f"Robot {robot['robot_id']} is charging before accepting another order.",robot_id=robot['robot_id'],details={'battery_pct':robot['battery_pct']})
-                continue
-            chosen=(order,lines,route);break
-        if chosen is None:continue
-        order,lines,route=chosen
+            required=(route['distance']+return_distance)*MOVE_BATTERY_PER_CELL+len(set(stops))*PICK_BATTERY_PER_STOP+BATTERY_SAFETY_RESERVE
+            candidate_routes[(rid,order_id)]={'route':route,'distance':route['distance'],'required_battery':required}
+    allocation=allocate_tasks(robot_inputs,task_inputs,candidate_routes,capacity_units=ROBOT_CARRYING_CAPACITY_UNITS)
+    for assignment in allocation['assignments']:
+        robot=next(r for r in robot_rows if r['robot_id']==assignment['robot_id'])
+        order=order_by_id[assignment['task_id']];lines=line_by_order[assignment['task_id']]
+        route=assignment['route']
         stops=_order_stops(lines,route['order'])
         task_id=c.execute("INSERT INTO picking_tasks(order_id,robot_id,status,current_stop) VALUES(?,?,'ASSIGNED',0)",(order['id'],robot['robot_id'])).lastrowid
         estimated=route['distance']/max(speed,0.5)+len(stops)*0.75+4
@@ -244,8 +372,27 @@ def _queue_and_assign(c,tick,speed):
         c.execute("UPDATE order_runtime SET lifecycle='PICKING' WHERE order_id=?",(order['id'],))
         c.execute("UPDATE robots SET status='BUSY' WHERE robot_id=?",(robot['robot_id'],))
         c.execute("UPDATE robot_runtime SET state='NAVIGATING',current_job_id=?,destination_x=?,destination_y=?,eta_seconds=?,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?",(job_id,stops[0]['x'],stops[0]['y'],estimated,robot['robot_id']))
-        record_event(c,'robot_assigned',f"Robot {robot['robot_id']} assigned to order #{order['id']}.",order_id=order['id'],robot_id=robot['robot_id'],details={'task_id':task_id,'priority':order['priority'],'route_distance':route['distance'],'battery_pct':robot['battery_pct'],'decision':'highest-priority eligible queued order with a feasible route and sufficient charge for this available robot'})
+        record_event(c,'robot_assigned',f"Robot {robot['robot_id']} assigned to order #{order['id']}.",order_id=order['id'],robot_id=robot['robot_id'],details={'task_id':task_id,'priority':order['priority'],'route_distance':route['distance'],'battery_pct':robot['battery_pct'],'load_units':assignment['load_units'],'capacity_units':assignment['capacity_units'],'workload_ratio':assignment['workload_before'],'decision':'priority-first assignment among available robots, subject to load capacity, battery reserve, workload balance, and collision-free A* route'})
         record_event(c,'robot_navigation_started',f"Robot {robot['robot_id']} started navigating to the first pick.",order_id=order['id'],robot_id=robot['robot_id'])
+    # Idle robots that could not take any pending order still use the established
+    # charging workflow when battery is the blocking constraint.
+    assigned_ids={row['robot_id'] for row in allocation['assignments']}
+    for robot in robot_rows:
+        if robot['robot_id'] in assigned_ids:continue
+        occupied=_current_positions(c,robot['robot_id'])
+        insufficient_for_task=any(
+            rid==robot['robot_id'] and candidate['required_battery']>robot['battery_pct']
+            for (rid,_task_id),candidate in candidate_routes.items())
+        if robot['battery_pct']>LOW_BATTERY and not insufficient_for_task:continue
+        charging=_charging_option(c,robot['robot_id'],(robot['x'],robot['y']),blocked,occupied)
+        if charging:
+            _distance,charger,path=charging
+            if tuple((robot['x'],robot['y']))==charger:
+                c.execute("UPDATE robot_runtime SET state='CHARGING',destination_x=?,destination_y=? WHERE robot_id=?",(*charger,robot['robot_id']))
+            else:
+                c.execute("UPDATE robot_runtime SET state='RETURNING_TO_CHARGE',destination_x=?,destination_y=?,route_json=?,route_index=0 WHERE robot_id=?",(*charger,json.dumps(path),robot['robot_id']))
+                c.execute("UPDATE robots SET status='BUSY' WHERE robot_id=?",(robot['robot_id'],))
+            record_event(c,'robot_battery_low',f"Robot {robot['robot_id']} is charging before accepting another order.",robot_id=robot['robot_id'],details={'battery_pct':robot['battery_pct']})
 
 def _current_positions(c,robot_id):
     result={(r['x'],r['y']) for r in c.execute('SELECT x,y FROM robots WHERE robot_id<>?',(robot_id,))}
@@ -281,7 +428,10 @@ def _replan(c,robot,rt,job,obstacles,occupied):
 def _event_wait(c,rt,robot_id,job,reason):
     if rt['state']!='WAITING':
         c.execute("UPDATE robot_runtime SET state='WAITING',updated_at=CURRENT_TIMESTAMP WHERE robot_id=?",(robot_id,))
-        record_event(c,'robot_waiting',f'Robot {robot_id} is waiting for a clear, collision-free route.',order_id=job['order_id'] if job else None,robot_id=robot_id,details={'reason':reason})
+        position=c.execute('SELECT x,y FROM robots WHERE robot_id=?',(robot_id,)).fetchone()
+        details={'reason':reason}
+        if position:details['cell']=(position['x'],position['y'])
+        record_event(c,'robot_waiting',f'Robot {robot_id} is waiting for a clear, collision-free route.',order_id=job['order_id'] if job else None,robot_id=robot_id,details=details)
 
 def _begin_return(c,robot,rt,job,obstacles):
     target=min(CHARGING_STATIONS,key=lambda p:abs(robot['x']-p[0])+abs(robot['y']-p[1]))
@@ -368,6 +518,7 @@ def _pick_if_here(c,robot,rt,job,position):
             c.execute('UPDATE robots SET completed_picks=completed_picks+? WHERE robot_id=?',(product['quantity'],robot['robot_id']))
             c.execute('UPDATE simulation_jobs SET picked_count=picked_count+? WHERE id=?',(product['quantity'],job['id']))
             record_event(c,'product_picked',f"Robot {robot['robot_id']} picked {product['quantity']} × {product['name']}.",job['order_id'],robot['robot_id'],{'product_id':product['product_id'],'quantity':product['quantity']})
+        c.execute('UPDATE robot_runtime SET battery_pct=MAX(0,battery_pct-?) WHERE robot_id=?',(PICK_BATTERY_PER_STOP,robot['robot_id']))
         stops[index]['picked']=True
     c.execute("UPDATE simulation_jobs SET stops_json=?,pick_wait_ticks=0,updated_at=CURRENT_TIMESTAMP WHERE id=?",(json.dumps(stops),job['id']))
     c.execute("UPDATE picking_tasks SET current_stop=(SELECT COUNT(*) FROM json_each((SELECT stops_json FROM simulation_jobs WHERE id=?)) WHERE json_extract(value,'$.picked')=1),status='PICKING',updated_at=CURRENT_TIMESTAMP WHERE id=?",(job['id'],job['picking_task_id']))
@@ -425,9 +576,9 @@ def _advance_robot(c,robot_id,speed,tick):
             _advance_aux_route(c,robot,rt,speed,blocked,occupied);return
         if rt['state'] in ('IDLE','WAITING'):
             if rt['battery_pct']<=LOW_BATTERY:
-                charger=min(CHARGING_STATIONS,key=lambda p:abs(robot['x']-p[0])+abs(robot['y']-p[1]))
-                path=astar((robot['x'],robot['y']),charger,blocked|occupied)
-                if path:
+                charging=_charging_option(c,robot_id,(robot['x'],robot['y']),blocked,occupied)
+                if charging:
+                    _distance,charger,path=charging
                     if (robot['x'],robot['y'])==charger:
                         c.execute("UPDATE robot_runtime SET state='CHARGING',destination_x=?,destination_y=? WHERE robot_id=?",(*charger,robot_id))
                     else:
@@ -435,6 +586,9 @@ def _advance_robot(c,robot_id,speed,tick):
                         c.execute("UPDATE robot_runtime SET state='RETURNING_TO_CHARGE',destination_x=?,destination_y=?,route_json=?,route_index=0,eta_seconds=? WHERE robot_id=?",(*charger,json.dumps(path),path_length(path)/max(speed,0.5),robot_id))
                     record_event(c,'robot_battery_low',f'Robot {robot_id} battery is low; heading to charge.',robot_id=robot_id,details={'battery_pct':rt['battery_pct']})
                     return
+                queued=c.execute("SELECT 1 FROM activity_log WHERE event_type='robot_charge_queued' AND robot_id=? AND created_at>=datetime('now','-2 seconds') LIMIT 1",(robot_id,)).fetchone()
+                if not queued:record_event(c,'robot_charge_queued',f'Robot {robot_id} is waiting for an available charging station.',robot_id=robot_id,details={'battery_pct':rt['battery_pct'],'reason':'all chargers occupied or unreachable'})
+                c.execute("UPDATE robot_runtime SET state='WAITING' WHERE robot_id=?",(robot_id,));return
             c.execute("UPDATE robot_runtime SET state='IDLE',idle_ticks=idle_ticks+1,updated_at=CURRENT_TIMESTAMP WHERE robot_id=?",(robot_id,))
         return
     job=c.execute('SELECT * FROM simulation_jobs WHERE id=?',(rt['current_job_id'],)).fetchone()
@@ -498,7 +652,7 @@ def tick_simulation(min_interval=0.0):
 
 def robot_snapshots():
     with connect() as c:
-        rows=c.execute("""SELECT r.robot_id,r.x,r.y,r.status,r.total_distance,r.completed_picks,rt.state,rt.battery_pct,rt.current_job_id,rt.destination_x,rt.destination_y,rt.move_target_x,rt.move_target_y,rt.move_progress,rt.trail_json,rt.eta_seconds,rt.idle_ticks,rt.busy_ticks,j.order_id,j.phase,j.picked_count AS job_picked_count
+        rows=c.execute("""SELECT r.robot_id,r.x,r.y,r.status,r.total_distance,r.completed_picks,rt.state,rt.battery_pct,rt.current_job_id,rt.destination_x,rt.destination_y,rt.move_target_x,rt.move_target_y,rt.move_progress,rt.trail_json,rt.route_json AS runtime_route_json,rt.route_index AS runtime_route_index,rt.eta_seconds,rt.idle_ticks,rt.busy_ticks,j.order_id,j.phase,j.picked_count AS job_picked_count,j.route_json AS job_route_json,j.route_index AS job_route_index
             FROM robots r JOIN robot_runtime rt ON rt.robot_id=r.robot_id LEFT JOIN simulation_jobs j ON j.id=rt.current_job_id ORDER BY r.robot_id""").fetchall()
     out=[]
     for row in rows:
@@ -506,13 +660,19 @@ def robot_snapshots():
         if d['move_target_x'] is not None:
             p=d['move_progress'];x+=(d['move_target_x']-x)*p;y+=(d['move_target_y']-y)*p
         d['display_x']=x;d['display_y']=y;d['trail']=json.loads(d.pop('trail_json') or '[]')
+        raw_path=d.pop('job_route_json',None)
+        if raw_path is None:raw_path=d.get('runtime_route_json') or '[]'
+        try:planned_path=json.loads(raw_path or '[]')
+        except (TypeError,json.JSONDecodeError):planned_path=[]
+        route_index=int(d.pop('job_route_index',0) or 0) if d.get('current_job_id') is not None else int(d.get('runtime_route_index',0) or 0)
+        d['planned_path']=[tuple(cell) for cell in planned_path[max(0,route_index):]]
         d['utilization_pct']=100*d['busy_ticks']/max(1,d['busy_ticks']+d['idle_ticks'])
         out.append(d)
     return out
 
 def order_board(limit=50):
     with connect() as c:
-        return [dict(r) for r in c.execute("""SELECT o.id,o.customer,o.status,o.created_at,o.robot_id,rt.priority,rt.lifecycle,COUNT(oi.id) item_count,COALESCE(j.phase,'') simulation_phase,COALESCE(j.picked_count,0) picked_count,COALESCE(j.estimated_seconds,0) estimated_seconds
+        return [dict(r) for r in c.execute("""SELECT o.id,o.customer,o.status,o.created_at,o.robot_id,rt.priority,rt.lifecycle,COUNT(oi.id) item_count,COALESCE(j.phase,'') simulation_phase,COALESCE(j.picked_count,0) picked_count,COALESCE(j.pick_wait_ticks,0) pick_wait_ticks,COALESCE(j.estimated_seconds,0) estimated_seconds
             FROM orders o LEFT JOIN order_runtime rt ON rt.order_id=o.id LEFT JOIN order_items oi ON oi.order_id=o.id LEFT JOIN simulation_jobs j ON j.order_id=o.id GROUP BY o.id ORDER BY o.id DESC LIMIT ?""",(max(1,min(int(limit),200)),))]
 
 def live_metrics():

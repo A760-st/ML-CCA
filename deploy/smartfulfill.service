@@ -1,0 +1,25 @@
+[Unit]
+Description=SmartFulfill AI Streamlit application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=smartfulfill
+Group=smartfulfill
+WorkingDirectory=/opt/smartfulfill
+EnvironmentFile=-/etc/smartfulfill/smartfulfill.env
+Environment=PYTHONUNBUFFERED=1
+Environment=YOLO_CONFIG_DIR=/opt/smartfulfill/data/ultralytics
+ExecStart=/opt/smartfulfill/.venv/bin/streamlit run app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/smartfulfill/data /opt/smartfulfill/.streamlit /opt/smartfulfill/models
+
+[Install]
+WantedBy=multi-user.target

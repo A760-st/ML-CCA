@@ -1,7 +1,9 @@
 import sqlite3
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from config import DB_PATH
+from backend.cloud_config import get_config
 _startup_recovered=False
 SCHEMA='''
 PRAGMA foreign_keys=ON;
@@ -30,13 +32,40 @@ CREATE INDEX IF NOT EXISTS idx_simjobs_phase ON simulation_jobs(phase,robot_id);
 '''
 
 def connect(path=None):
+    if path is None:
+        cfg=get_config(service='database')
+        if cfg.database_backend=='postgres':
+            from backend.postgres_support import connect as postgres_connect
+            return postgres_connect(cfg.database_url)
     p=Path(path or DB_PATH); p.parent.mkdir(parents=True,exist_ok=True)
     con=sqlite3.connect(str(p), timeout=15); con.row_factory=sqlite3.Row; con.execute('PRAGMA foreign_keys=ON'); return con
+
+def _postgres_schema():
+    clean=re.sub(r'(?m)^\s*--.*$', '', SCHEMA)
+    statements=[part.strip() for part in clean.split(';') if part.strip() and not part.strip().upper().startswith('PRAGMA')]
+    priority=['products','inventory','orders','robots','order_items','picking_tasks','simulation_runs',
+              'detection_history','fulfilment_metrics','simulation_state','robot_runtime','simulation_jobs',
+              'dynamic_obstacles','activity_log','order_runtime','experiment_results']
+    tables={};other=[]
+    for stmt in statements:
+        match=re.match(r'CREATE TABLE IF NOT EXISTS\s+([a-z_]+)',stmt,re.I)
+        if match:tables[match.group(1).lower()]=stmt
+        else:other.append(stmt)
+    ordered=[tables[name] for name in priority if name in tables]
+    ordered.extend(stmt for name,stmt in tables.items() if name not in priority)
+    ordered=[re.sub(r'\bid INTEGER PRIMARY KEY AUTOINCREMENT\b','id BIGSERIAL PRIMARY KEY',stmt,flags=re.I) for stmt in ordered]
+    ordered=[re.sub(r'\bINTEGER\b','BIGINT',stmt,flags=re.I) for stmt in ordered]
+    ordered=[re.sub(r'\bREAL\b','DOUBLE PRECISION',stmt,flags=re.I) for stmt in ordered]
+    ordered=[re.sub(r'\b(created_at|updated_at|completed_at) TEXT\b',r'\1 TIMESTAMPTZ',stmt,flags=re.I) for stmt in ordered]
+    return ';\n'.join(ordered+other)
 
 def init_db(path=None):
     con=connect(path)
     try:
-        con.executescript(SCHEMA)
+        if path is None and get_config(service='database').database_backend=='postgres':
+            con.executescript(_postgres_schema())
+        else:
+            con.executescript(SCHEMA)
         con.execute("INSERT OR IGNORE INTO simulation_state(id,status) VALUES(1,'STOPPED')")
         con.execute("INSERT OR IGNORE INTO robot_runtime(robot_id,state,battery_pct) SELECT robot_id,'IDLE',100 FROM robots")
         con.execute("""INSERT OR IGNORE INTO order_runtime(order_id,priority,lifecycle)
@@ -52,7 +81,7 @@ def recover_simulation_after_restart(path=None):
     if _startup_recovered:return
     target=Path(path or DB_PATH).resolve()
     if target==Path(DB_PATH).resolve():
-        con=connect(target)
+        con=connect(path)
         try:
             con.execute('BEGIN IMMEDIATE')
             row=con.execute("SELECT status FROM simulation_state WHERE id=1").fetchone()

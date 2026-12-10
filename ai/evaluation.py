@@ -9,6 +9,7 @@ from PIL import Image
 from config import MODEL_PATH
 from ai.model_manager import get_model
 from ai.sku110k_dataset import validate_local_dataset,result_path
+from backend.cloud_config import get_config
 
 IOU_THRESHOLDS=tuple(round(0.50+i*0.05,2) for i in range(10))
 
@@ -87,26 +88,38 @@ def _to_numpy(value):
 def evaluate_dataset(root:Path,model_path=None,progress=None,imgsz=640):
     root=Path(root);meta=validate_local_dataset(root);images=sorted((root/'images'/'validation').glob('*.jpg'))
     if not images:raise ValueError('SKU-110K validation subset is empty.')
-    model=get_model(model_path)
-    checkpoint=str(Path(model_path).resolve()) if model_path else (str(Path(MODEL_PATH).resolve()) if Path(MODEL_PATH).exists() else 'yolov8n.pt (Ultralytics default checkpoint)')
+    cfg=get_config(service='ml')
+    use_sagemaker=cfg.ml_backend=='sagemaker' and not model_path
+    model=None if use_sagemaker else get_model(model_path)
+    checkpoint=(f"SageMaker endpoint:{cfg.sagemaker_endpoint_name}" if use_sagemaker else
+        str(Path(model_path).resolve()) if model_path else (str(Path(MODEL_PATH).resolve()) if Path(MODEL_PATH).exists() else 'yolov8n.pt (Ultralytics default checkpoint)'))
     records=[];total_inference=0.0;errors=[]
     for number,path in enumerate(images,1):
         ann=json.loads((root/'annotations'/'validation'/(path.stem+'.json')).read_text(encoding='utf-8'))
         x,y,w,h=np.asarray(ann['boxes_xywh'],dtype=float).T
         gt=np.column_stack((x,y,x+w,y+h))
         with Image.open(path) as im:image=im.convert('RGB')
-        begin=time.perf_counter()
-        try:
-            result=model.predict(source=np.asarray(image),device='cpu',imgsz=imgsz,conf=0.001,iou=0.7,max_det=1000,agnostic_nms=True,verbose=False)[0]
-        except Exception as exc:raise RuntimeError(f'CPU inference failed on {path.name}: {exc}') from exc
-        total_inference+=time.perf_counter()-begin
-        pred_boxes=_to_numpy(result.boxes.xyxy).reshape((-1,4))
-        scores=_to_numpy(result.boxes.conf).reshape(-1)
+        if use_sagemaker:
+            try:
+                from ai.detector import _detect_sagemaker
+                remote=_detect_sagemaker(image,0.001,persist=False)
+            except Exception as exc:raise RuntimeError(f'SageMaker inference failed on {path.name}: {exc}') from exc
+            total_inference+=remote['inference_ms']/1000
+            pred_boxes=np.asarray([d['box'] for d in remote['detections']],dtype=float).reshape((-1,4))
+            scores=np.asarray([d['confidence'] for d in remote['detections']],dtype=float)
+        else:
+            begin=time.perf_counter()
+            try:
+                result=model.predict(source=np.asarray(image),device='cpu',imgsz=imgsz,conf=0.001,iou=0.7,max_det=1000,agnostic_nms=True,verbose=False)[0]
+            except Exception as exc:raise RuntimeError(f'CPU inference failed on {path.name}: {exc}') from exc
+            total_inference+=time.perf_counter()-begin
+            pred_boxes=_to_numpy(result.boxes.xyxy).reshape((-1,4))
+            scores=_to_numpy(result.boxes.conf).reshape(-1)
         if len(pred_boxes)!=len(scores):raise RuntimeError('Model returned inconsistent box and confidence counts.')
         records.append({'image_id':path.stem,'predictions':pred_boxes.tolist(),'scores':scores.tolist(),'ground_truth':gt.tolist()})
-        if progress:progress(number,len(images),f'Evaluating image {number} of {len(images)} on CPU…')
+        if progress:progress(number,len(images),f"Evaluating image {number} of {len(images)} on {'SageMaker' if use_sagemaker else 'CPU'}…")
     metrics=compute_detection_metrics(records)
-    output={'dataset':meta['dataset'],'dataset_name':meta['display_name'],'split':'validation','class_name':'object','protocol':'Class-agnostic: every model box is treated as the single SKU-110K object class; category IDs are ignored. Predictions are greedily matched one-to-one to ground truth by IoU. P/R/F1 use confidence ≥0.25 and IoU ≥0.50. AP uses 101-point interpolation over all predictions with confidence ≥0.001; mAP@0.5:0.95 averages IoU thresholds 0.50:0.05:0.95.','precision':metrics['precision'],'recall':metrics['recall'],'f1':metrics['f1'],'map50':metrics['map50'],'map50_95':metrics['map50_95'],'ap_by_iou':metrics['ap_by_iou'],'best_f1':metrics['best_f1'],'imgsz':imgsz,'confidence_threshold':metrics['confidence_threshold'],'iou_threshold':metrics['iou_threshold'],'inference_ms_per_image':total_inference*1000/len(images),'inference_total_seconds':total_inference,'evaluated_image_count':len(images),'annotation_count':meta['annotation_count'],'model_checkpoint':checkpoint,'evaluated_at':datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),'device':'CPU','class_agnostic':True}
+    output={'dataset':meta['dataset'],'dataset_name':meta['display_name'],'split':'validation','class_name':'object','protocol':'Class-agnostic: every model box is treated as the single SKU-110K object class; category IDs are ignored. Predictions are greedily matched one-to-one to ground truth by IoU. P/R/F1 use confidence ≥0.25 and IoU ≥0.50. AP uses 101-point interpolation over all predictions with confidence ≥0.001; mAP@0.5:0.95 averages IoU thresholds 0.50:0.05:0.95.','precision':metrics['precision'],'recall':metrics['recall'],'f1':metrics['f1'],'map50':metrics['map50'],'map50_95':metrics['map50_95'],'ap_by_iou':metrics['ap_by_iou'],'best_f1':metrics['best_f1'],'imgsz':imgsz,'confidence_threshold':metrics['confidence_threshold'],'iou_threshold':metrics['iou_threshold'],'inference_ms_per_image':total_inference*1000/len(images),'inference_total_seconds':total_inference,'evaluated_image_count':len(images),'annotation_count':meta['annotation_count'],'model_checkpoint':checkpoint,'evaluated_at':datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),'device':'SageMaker endpoint' if use_sagemaker else 'CPU','class_agnostic':True}
     target=result_path(root);tmp=target.with_suffix('.json.part');tmp.write_text(json.dumps(output,indent=2),encoding='utf-8');tmp.replace(target)
     return output
 
